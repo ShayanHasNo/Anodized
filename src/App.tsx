@@ -917,7 +917,7 @@ export default function App() {
     try {
       const sys = compile(blocks, toSimEdges(), groups);
       const { entries, plans, warnings } =
-        generateJava(sys, groups, designName, codegenTarget);
+        generateJava(sys, groups, designName, codegenTarget, programs, actions);
       const base = filenameFor(designName).replace(/\.json$/, '');
       const suffix = codegenTarget === 'cmd3' ? '-java-2027' : '-java';
       downloadBlob(`${base}${suffix}.zip`, makeZip(entries));

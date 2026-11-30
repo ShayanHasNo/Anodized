@@ -67,6 +67,7 @@ src/sim/           headless solver, no React dependency
   blocks.ts         block schemas, port types, connection validation
   compile.ts        graph traversal -> flat solver parameters
   solver.ts         the timestep loop (PID / bang-bang / LQR dispatch)
+src/export/        Java code generation (see docs/code-export.md)
 src/canvas/        node + edge components
 src/Chart.tsx       dual-axis plot with a brownout band
 src/Inspector.tsx   property editor for the selected block

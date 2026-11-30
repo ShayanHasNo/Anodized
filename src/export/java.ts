@@ -55,6 +55,7 @@ import { generateCmd3 } from './java2027';
 import { UNITS } from '../sim/units';
 import { MOTORS } from '../sim/motors';
 import type { ZipEntry } from './zip';
+import type { Action, Program } from '../ActionsView';
 
 /* --- naming ---------------------------------------------------------------
    Box labels are free text ("Elevator (cascade)", "4-bar / wrist"), and Java
@@ -1422,8 +1423,8 @@ export interface GeneratedExport {
  * Which flavour of robot code to emit.
  *
  * 'classic' targets today's WPILib: SubsystemBase, a switch in periodic().
- * 'cmd3' targets the 2027 commands-v3 framework: Mechanism, coroutine-backed
- * commands, and the declarative StateMachine API. They are separate generators
+ * 'cmd3' targets the 2027 commands-v3 framework and emits a whole robot
+ * project (see docs/code-export.md). They are separate generators
  * rather than one with flags because the two frameworks disagree about what a
  * subsystem IS -- one is scheduled and polls, the other hands out commands that
  * own it -- and a single template trying to be both would serve neither.
@@ -1433,8 +1434,9 @@ export type CodegenTarget = 'classic' | 'cmd3';
 export function generateJava(
   sys: System, groups: MechanismGroup[], designName: string,
   target: CodegenTarget = 'classic',
+  programs: Program[] = [], actions: Action[] = [],
 ): GeneratedExport {
-  if (target === 'cmd3') return generateCmd3(sys, groups, designName);
+  if (target === 'cmd3') return generateCmd3(sys, groups, designName, programs, actions);
   const plans = planSubsystems(sys, groups);
   const entries: ZipEntry[] = [];
   const warnings: string[] = [];
