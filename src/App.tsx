@@ -3,17 +3,18 @@ import {
   ReactFlow, Background, Controls, BackgroundVariant,
   useNodesState, useEdgesState, addEdge,
   SelectionMode,
-  type Connection, type Node, type NodeChange, type Edge as RFEdge,
+  type Connection, type Node, type NodeChange, type Edge as RFEdge, type ReactFlowInstance,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
-import { Block, PROGRAMMING_KINDS, PortType, canConnect, portsFor, channelsFor, Edge as SimEdge } from './sim/blocks';
+import { Block, PROGRAMMING_KINDS, PORT_SHAPE, PortType, canConnect, portsFor, channelsFor, Edge as SimEdge } from './sim/blocks';
 import { compile, inertia, CompileError, type MechanismGroup } from './sim/compile';
 import { simulate, createRun, type Run, type SimResult } from './sim/solver';
-import { nodeTypes, TYPE_COLOR } from './canvas/nodes';
+import { nodeTypes, TYPE_COLOR, KIND_LABEL } from './canvas/nodes';
 import { edgeTypes } from './canvas/edges';
 import { Inspector } from './Inspector';
 import { Library } from './Library';
+import { Menu } from './Menu';
 import { ActionsView, compileProgram, programDuration, type Program, type Action } from './ActionsView';
 import type { ResolvedStateGroup } from './sim/compile';
 import { serialize, deserialize, highestIdSuffix, downloadJson, filenameFor } from './persist';
@@ -65,6 +66,8 @@ const resolve = (v: string) =>
  * VALUE genuinely changes (never, for any of these).
  */
 const PAN_ON_DRAG = [1, 2];
+/** Inspector width plus its margins: the strip of canvas it covers. */
+const INSPECTOR_CLEARANCE = 296 + 12 + 24;
 const PRO_OPTIONS = { hideAttribution: true };
 const DEFAULT_EDGE_OPTIONS = { type: 'removable', style: { strokeWidth: 1.6 } };
 
@@ -213,20 +216,30 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [exportNote, setExportNote] =
     useState<{ text: string; warnings: string[] } | null>(null);
-  /* Which WPILib generation to emit. Remembered across sessions because it is a
-     property of the team's robot project, not of any one design -- a team on
-     2027 wants 2027 every time they export. */
-  const [codegenTarget, setCodegenTarget] = useState<CodegenTarget>(() => {
-    try {
-      const saved = localStorage.getItem('anodized.codegenTarget');
-      if (saved === 'classic' || saved === 'cmd3') return saved;
-    } catch { /* storage unavailable -- fall through */ }
-    return 'classic';
+  /* Whether the chart under the canvas is showing. Remembered, because it is a
+     preference about screen space rather than anything about the design. */
+  const [dockOpen, setDockOpen] = useState<boolean>(() => {
+    try { return localStorage.getItem('anodized.dockOpen') !== '0'; } catch { return true; }
   });
   useEffect(() => {
-    try { localStorage.setItem('anodized.codegenTarget', codegenTarget); } catch { /* ignore */ }
-  }, [codegenTarget]);
+    try { localStorage.setItem('anodized.dockOpen', dockOpen ? '1' : '0'); } catch { /* ignore */ }
+  }, [dockOpen]);
   const fileRef = useRef<HTMLInputElement>(null);
+  const flow = useRef<ReactFlowInstance | null>(null);
+  const canvasRef = useRef<HTMLDivElement>(null);
+  /* Stable identity: React Flow syncs this prop into its store by reference,
+     so an inline arrow here re-triggers the store on every render. */
+/* Also stable, and it keeps the previous array when the selection has not
+     actually changed. React Flow re-invokes this whenever the handler's
+     identity changes, so a fresh array each call re-rendered, made a new
+     handler, and looped until React gave up. */
+  const onSelectionChange = useCallback(({ nodes: n }: { nodes: Node[] }) => {
+    setSelected(n[0]?.id ?? null);
+    setSelectedIds((prev) => (
+      prev.length === n.length && prev.every((id, i) => id === n[i].id) ? prev : n.map((x) => x.id)
+    ));
+  }, []);
+    const onFlowInit = useCallback((inst: unknown) => { flow.current = inst as ReactFlowInstance; }, []);
   const [duration, setDuration] = useState(1.5);
   const [designName, setDesignName] = useState('Untitled design');
   const [runMode, setRunMode] = useState<'fixed' | 'live' | 'transition'>('fixed');
@@ -913,7 +926,7 @@ export default function App() {
      result: the export has to reflect what is on the canvas right now, and a
      stale success from before an edit would silently ship the wrong gains. A
      design that does not compile cannot be exported, and says why. */
-  const onExportCode = () => {
+  const onExportCode = (codegenTarget: CodegenTarget) => {
     try {
       const sys = compile(blocks, toSimEdges(), groups);
       const { entries, plans, warnings } =
@@ -969,6 +982,50 @@ export default function App() {
     }
   };
 
+  /* The inspector floats over the right edge of the canvas. If the block that
+     was just selected sits underneath it, slide the view left far enough to
+     show the block, so opening the panel never hides what it is editing. */
+  useEffect(() => {
+    const rf = flow.current;
+    const wrap = canvasRef.current;
+    if (!rf || !wrap || !selected || view !== 'canvas') return;
+    const node = rf.getNode(selected);
+    if (!node || node.type === 'group') return;
+    const vp = rf.getViewport();
+    const right = (node.position.x + (node.measured?.width ?? 172)) * vp.zoom + vp.x;
+    const limit = wrap.clientWidth - INSPECTOR_CLEARANCE;
+    if (right > limit) rf.setViewport({ ...vp, x: vp.x - (right - limit) }, { duration: 200 });
+  }, [selected, view]);
+
+  const selectedGroup = selected ? groupNodes.find((g) => g.id === selected) ?? null : null;
+  const selectedPlotter = selected ? plotterNodes.find((p) => p.id === selected) ?? null : null;
+  const inspectorOpen = view === 'canvas' && !!(selectedBlock || selectedGroup || selectedPlotter);
+  const clearSelection = () => {
+    setNodes((ns) => ns.map((n) => (n.selected ? { ...n, selected: false } : n)));
+    setSelected(null);
+    setSelectedIds([]);
+  };
+
+  const elapsed = result ? (result.time[result.steps - 1] ?? 0) : 0;
+  const runLabel = runMode === 'fixed' ? `Fixed · ${duration} s`
+    : runMode === 'live' ? 'Real time' : 'Transition test';
+  const focusedTitle = focusedPlotterId
+    ? ((plotterNodes.find((p) => p.id === focusedPlotterId)?.data as Record<string, unknown>)?.title as string) || focusedPlotterId
+    : null;
+
+  const paletteRow = (
+    label: string, shape: string, color: string, onClick: () => void, hint?: string,
+  ) => (
+    <button key={label} className="palette-item" onClick={onClick} title={hint}>
+      <span className="glyph-box">
+        <span className={`glyph ${shape}`} style={{ ['--h' as string]: color }} />
+      </span>
+      {label}
+    </button>
+  );
+  const blockRow = (kind: Block['kind'], label: string, type: PortType, hint?: string) =>
+    paletteRow(label, PORT_SHAPE[type], TYPE_COLOR[type], () => addBlock(kind), hint);
+
   return (
     <div className="shell">
       <header className="topbar">
@@ -982,47 +1039,110 @@ export default function App() {
           aria-label="Design name"
           title="Names the file when you save"
         />
-        <div className={`chainstrip${error ? ' err' : ''}`}>
-          {error ? error : compiled ? (
-            compiled.mechanisms.length === 1 ? (
-              <>
-                <span>G <b>{compiled.mechanisms[0].ratio.toFixed(1)}:1</b></span>
-                <span className="sep">/</span>
-                <span>η <b>{compiled.mechanisms[0].efficiency.toFixed(3)}</b></span>
-                <span className="sep">/</span>
-                <span>J <b>{compiled.mechanisms[0].inertiaSolid.toFixed(4)}</b> kg·m²</span>
-                <span className="sep">/</span>
-                <span>dt <b>{result ? (result.dt * 1000).toFixed(3) : '—'}</b> ms</span>
-              </>
-            ) : (
-              <>
-                <span><b>{compiled.mechanisms.length}</b> mechanisms sharing one bus</span>
-                <span className="sep">/</span>
-                <span>dt <b>{result ? (result.dt * 1000).toFixed(3) : '—'}</b> ms</span>
-                <span className="sep">/</span>
-                <span>{compiled.mechanisms.map((m) => m.solidId).join(', ')}</span>
-              </>
-            )
-          ) : <span>The chain collapses to a handful of numbers. Run to see them.</span>}
-        </div>
-        <div className="spacer" />
         <div className="tabs">
           <button className={`tab${view === 'canvas' ? ' on' : ''}`}
             onClick={() => setView('canvas')}>Design</button>
           <button className={`tab${view === 'graphs' ? ' on' : ''}`}
             onClick={() => setView('graphs')}>
-            Graphs{plotterNodes.length > 1 ? ` (${plotterNodes.length})` : ''}
+            Graphs{plotterNodes.length > 1 && <span className="count">{plotterNodes.length}</span>}
           </button>
           <button className={`tab${view === 'motion' ? ' on' : ''}`}
             onClick={() => setView('motion')}>Motion</button>
           <button className={`tab${view === 'actions' ? ' on' : ''}`}
             onClick={() => setView('actions')}>
-            Actions{actions.length + programs.length
-              ? ` (${actions.length + programs.length})` : ''}
+            Actions{actions.length + programs.length > 0
+              && <span className="count">{actions.length + programs.length}</span>}
           </button>
         </div>
-        <button className="btn" onClick={onSave}>Save</button>
-        <button className="btn" onClick={() => fileRef.current?.click()}>Load</button>
+        <div className="spacer" />
+
+        <div className="topbar-group">
+          {programs.length > 0 && (
+            <select
+              value={activeProgram ?? ''}
+              onChange={(e) => setActiveProgram(e.target.value || null)}
+              style={{ width: 152 }}
+              aria-label="Program to run"
+              title="Program to run"
+            >
+              <option value="">No program</option>
+              {programs.map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+          )}
+          <Menu label={runLabel} title="Run settings" wide quiet>
+            {() => (
+              <>
+                <div className="field">
+                  <label>Mode</label>
+                  <select value={runMode}
+                    onChange={(e) => {
+                      setLiveRunning(false);
+                      setRunMode(e.target.value as 'fixed' | 'live' | 'transition');
+                    }}>
+                    <option value="fixed">Fixed duration</option>
+                    <option value="live">Real time</option>
+                    <option value="transition">Transition test</option>
+                  </select>
+                  <div className="hint">
+                    {runMode === 'fixed'
+                      ? 'Solves the whole window at once and re-solves as you edit'
+                      : runMode === 'live'
+                        ? 'Advances against the clock with no end. Edits restart the run'
+                        : 'Runs with no program attached. Flipping a trigger takes effect '
+                          + 'on the next step, so the mechanism keeps its position, speed '
+                          + 'and latches'}
+                  </div>
+                </div>
+                {runMode === 'fixed' && (
+                  <div className="field" style={{ marginBottom: 0 }}>
+                    <label>Duration (s)</label>
+                    <input type="number" value={duration} step={0.25} min={0.1}
+                      onChange={(e) => setDuration(Math.max(0.1, parseFloat(e.target.value) || 0.1))} />
+                  </div>
+                )}
+              </>
+            )}
+          </Menu>
+          {runMode === 'fixed' ? (
+            <button className="btn primary" onClick={run}
+              title="The design re-solves on every edit. This runs it again now">
+              Run
+            </button>
+          ) : (
+            <>
+              <span className="stat num">{elapsed.toFixed(1)} s</span>
+              <button className="btn primary" onClick={() => setLiveRunning((v) => !v)}>
+                {liveRunning ? 'Stop' : 'Start'}
+              </button>
+            </>
+          )}
+        </div>
+
+        <div className="topbar-group">
+          <Menu label="File" quiet>
+            {(close) => (
+              <>
+                <button className="menu-item" role="menuitem"
+                  onClick={() => { onSave(); close(); }}>Save design</button>
+                <button className="menu-item" role="menuitem"
+                  onClick={() => { fileRef.current?.click(); close(); }}>Open design</button>
+                <div className="menu-sep" />
+                <div className="menu-label">Export robot code</div>
+                <button className="menu-item" role="menuitem"
+                  onClick={() => { onExportCode('cmd3'); close(); }}>
+                  WPILib 2027<span className="meta">commands v3</span>
+                </button>
+                <button className="menu-item" role="menuitem"
+                  onClick={() => { onExportCode('classic'); close(); }}>
+                  WPILib 2026<span className="meta">classic</span>
+                </button>
+              </>
+            )}
+          </Menu>
+          <button className="btn quiet" onClick={() => setShowLibrary(true)}>Library</button>
+        </div>
         <input
           ref={fileRef} type="file" accept="application/json,.json"
           style={{ display: 'none' }}
@@ -1032,209 +1152,89 @@ export default function App() {
             e.target.value = '';
           }}
         />
-        <button className="btn" onClick={onExportCode}
-          title="Download WPILib + AdvantageKit code for these mechanisms">
-          Export code
-        </button>
-        <select className="target-select" value={codegenTarget}
-          onChange={(e) => setCodegenTarget(e.target.value as CodegenTarget)}
-          title="Which WPILib generation the exported code targets">
-          <option value="classic">Classic (2026)</option>
-          <option value="cmd3">2027 · commands v3</option>
-        </select>
-        <button className="btn" onClick={() => setShowLibrary(true)}>Library</button>
-        {programs.length > 0 && (
-          <select
-            value={activeProgram ?? ''}
-            onChange={(e) => setActiveProgram(e.target.value || null)}
-            style={{ width: 150 }}
-            title="Program to run"
-          >
-            <option value="">No program — states idle</option>
-            {programs.map((p) => (
-              <option key={p.id} value={p.id}>{p.name}</option>
-            ))}
-          </select>
-        )}
-        {runMode === 'fixed' ? (
-          <>
-            <span className="stat" style={{ color: 'var(--ink-3)' }}>auto</span>
-            <button className="btn primary" onClick={run}>Run now</button>
-          </>
-        ) : (
-          <>
-            <span className="stat num" style={{ color: 'var(--ink-3)' }}>
-              {result ? `${(result.time[result.steps - 1] ?? 0).toFixed(1)}s` : '0.0s'}
-            </span>
-            <button className="btn primary" onClick={() => setLiveRunning((v) => !v)}>
-              {liveRunning ? 'Stop' : 'Start'}
-            </button>
-          </>
-        )}
       </header>
 
       {loadError && (
         <div className="loadbar">
           {loadError}
-          <button className="iconbtn" onClick={() => setLoadError(null)}>×</button>
+          <button className="iconbtn" aria-label="Dismiss" onClick={() => setLoadError(null)}>×</button>
         </div>
       )}
 
       {exportNote && (
         <div className="loadbar ok">
           <span>{exportNote.text}</span>
-          {exportNote.warnings.map((w) => (
-            <span key={w} className="export-warn">{w}</span>
-          ))}
-          <button className="iconbtn" onClick={() => setExportNote(null)}>×</button>
+          <button className="iconbtn" aria-label="Dismiss" onClick={() => setExportNote(null)}>×</button>
+          {exportNote.warnings.length > 0 && (
+            <ul className="loadbar-warnings">
+              {exportNote.warnings.map((w) => <li key={w}>{w}</li>)}
+            </ul>
+          )}
         </div>
       )}
 
       {showLibrary && <Library onClose={() => setShowLibrary(false)} />}
 
       <div className="body">
-        <aside className="rail">
-          <div className="layer-switch">
-            <button className={layer === 'design' ? 'on' : ''}
-              onClick={() => setLayer('design')}>Design</button>
-            <button className={layer === 'programming' ? 'on' : ''}
-              onClick={() => setLayer('programming')}>Programming</button>
-          </div>
-
-          {layer === 'design' ? (
-            <>
-              <h2 className="railhead">Add block</h2>
-              {([
-                ['battery', 'Battery', 'electrical'],
-                ['motor', 'Motor', 'electrical'],
-                ['gear', 'Gear', 'rotational'],
-                ['solid', 'Solid', 'rotational'],
-                ['joint', 'Joint', 'mount'],
-                ['state', 'States', 'signal'],
-              ] as const).map(([kind, label, type]) => (
-                <button key={kind} className="palette-item"
-                  style={{ ['--acc' as string]: TYPE_COLOR[type] }}
-                  onClick={() => addBlock(kind)}>
-                  {label}
-                </button>
-              ))}
-            </>
-          ) : (
-            <>
-              <h2 className="railhead">Sensors</h2>
-              <div className="hint" style={{ marginBottom: 8 }}>
-                Wire a solid's pentagon port into these. They read state the
-                simulator already tracks — no extra hardware implied.
-              </div>
-              <button className="palette-item"
-                style={{ ['--acc' as string]: TYPE_COLOR.sense }}
-                onClick={() => addBlock('limitSwitch')}>
-                Limit switch
-              </button>
-              <button className="palette-item"
-                style={{ ['--acc' as string]: TYPE_COLOR.sense }}
-                onClick={() => addBlock('encoder')}>
-                Encoder
-              </button>
-
-              <h2 className="railhead">Logic</h2>
-              <div className="hint" style={{ marginBottom: 8 }}>
-                Diamonds carry true/false. Land one on a state's port to say
-                when that state should run.
-              </div>
-              {([
-                ['if', 'If (and/or/not)'],
-                ['waitUntil', 'Wait until'],
-                ['while', 'While'],
-                ['trigger', 'Trigger'],
-              ] as const).map(([kind, label]) => (
-                <button key={kind} className="palette-item"
-                  style={{ ['--acc' as string]: TYPE_COLOR.boolean }}
-                  onClick={() => addBlock(kind)}>
-                  {label}
-                </button>
-              ))}
-            </>
-          )}
-
-          <h2 className="railhead">Layout</h2>
-          <button className="palette-item"
-            style={{ ['--acc' as string]: 'var(--ink-3)' }}
-            onClick={addGroup}>
-            Mechanism box
-          </button>
-
-          <h2 className="railhead">Output</h2>
-          <button className="palette-item"
-            style={{ ['--acc' as string]: TYPE_COLOR.signal }}
-            onClick={addPlotter}>
-            Plotter
-          </button>
-
-          <h2 className="railhead">Control</h2>
-          <button className="palette-item"
-            style={{ ['--acc' as string]: TYPE_COLOR.control }}
-            onClick={() => addBlock('pid')}>
-            PID
-          </button>
-          <button className="palette-item"
-            style={{ ['--acc' as string]: TYPE_COLOR.control }}
-            onClick={() => addBlock('bangbang')}>
-            Bang-bang
-          </button>
-          <button className="palette-item"
-            style={{ ['--acc' as string]: TYPE_COLOR.control }}
-            onClick={() => addBlock('lqr')}>
-            LQR
-          </button>
-          <button className="palette-item"
-            style={{ ['--acc' as string]: TYPE_COLOR.control }}
-            onClick={() => addBlock('voltage')}>
-            Voltage
-          </button>
-
-          <h2 className="railhead">Run settings</h2>
-          <div className="field">
-            <label>Mode</label>
-            <select value={runMode}
-              onChange={(e) => {
-                setLiveRunning(false);
-                setRunMode(e.target.value as 'fixed' | 'live' | 'transition');
-              }}>
-              <option value="fixed">Fixed duration</option>
-              <option value="live">Real time</option>
-              <option value="transition">Transition test</option>
-            </select>
-            <div className="hint">
-              {runMode === 'fixed'
-                ? 'Solves the whole window instantly, then re-solves as you edit.'
-                : runMode === 'live'
-                  ? 'Advances against the wall clock with no end. Edits restart the run.'
-                  : 'For exercising the programming graph. Runs continuously with no '
-                    + 'program attached, and flipping a trigger takes effect on the next '
-                    + 'step instead of restarting — the mechanism keeps its position, '
-                    + 'speed, and latches.'}
+        {view === 'canvas' && (
+          <aside className="rail">
+            <div className="layer-switch">
+              <button className={layer === 'design' ? 'on' : ''}
+                onClick={() => setLayer('design')}>Mechanism</button>
+              <button className={layer === 'programming' ? 'on' : ''}
+                onClick={() => setLayer('programming')}>Programming</button>
             </div>
-          </div>
-          <div className="field" style={{ display: runMode === 'fixed' ? undefined : 'none' }}>
-            <label>Duration (s)</label>
-            <input type="number" value={duration} step={0.25} min={0.1}
-              onChange={(e) => setDuration(Math.max(0.1, parseFloat(e.target.value) || 0.1))} />
-          </div>
-        </aside>
+
+            {layer === 'design' ? (
+              <>
+                <h2 className="railhead">Drive</h2>
+                {blockRow('battery', 'Battery', 'electrical')}
+                {blockRow('motor', 'Motor', 'rotational')}
+                {blockRow('gear', 'Gear', 'rotational')}
+                {blockRow('solid', 'Solid', 'linear', 'A flywheel, elevator or arm')}
+                {blockRow('joint', 'Joint', 'mount', 'Mounts one solid on another')}
+
+                <h2 className="railhead">Control</h2>
+                {blockRow('pid', 'PID', 'control')}
+                {blockRow('bangbang', 'Bang-bang', 'control')}
+                {blockRow('lqr', 'LQR', 'control')}
+                {blockRow('voltage', 'Voltage', 'control', 'Open loop: a fixed voltage')}
+              </>
+            ) : (
+              <>
+                <h2 className="railhead">Sensors</h2>
+                {blockRow('limitSwitch', 'Limit switch', 'sense',
+                  'Wire a solid’s pentagon port into it. Arms and elevators only')}
+                {blockRow('encoder', 'Encoder', 'sense',
+                  'A position or velocity threshold on a solid. No extra hardware')}
+
+                <h2 className="railhead">Logic</h2>
+                {blockRow('if', 'If', 'boolean', 'And, or, not')}
+                {blockRow('waitUntil', 'Wait until', 'boolean', 'Latches true once its input fires')}
+                {blockRow('while', 'While', 'boolean', 'Holds a state only while its input is true')}
+                {blockRow('trigger', 'Trigger', 'boolean', 'A switch you flip by hand in Motion')}
+              </>
+            )}
+
+            <h2 className="railhead">Organise</h2>
+            {paletteRow('Mechanism box', 'frame', 'var(--ink-3)', addGroup,
+              'Groups one motor chain and names it')}
+            {blockRow('state', 'States', 'signal', 'Named target presets for a mechanism box')}
+            {paletteRow('Plotter', PORT_SHAPE.signal, TYPE_COLOR.signal, addPlotter,
+              'Wire hex ports into it to chart them')}
+          </aside>
+        )}
 
         {view === 'canvas' ? (
-          <div className="canvas-wrap">
+          <div className="canvas-wrap" ref={canvasRef}>
             <ReactFlow
               nodes={nodesForCanvas} edges={edges}
               onNodesChange={handleNodesChange} onEdgesChange={onEdgesChange}
               onConnect={onConnect} isValidConnection={isValidConnection}
               nodeTypes={nodeTypes}
               edgeTypes={edgeTypes}
-              onSelectionChange={({ nodes: n }) => {
-                setSelected(n[0]?.id ?? null);
-                setSelectedIds(n.map((x) => x.id));
-              }}
+              onSelectionChange={onSelectionChange}
+              onInit={onFlowInit}
               fitView proOptions={PRO_OPTIONS}
               defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
               /* Drag on empty canvas draws a selection box; hold space or the
@@ -1249,9 +1249,103 @@ export default function App() {
                  has no such guard. */
               deleteKeyCode={null}
             >
-              <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="#333b41" />
+              <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="#333b41" />
               <Controls showInteractive={false} />
             </ReactFlow>
+
+            {inspectorOpen && (
+              <aside className="inspector">
+                <div className="inspector-head">
+                  <span className="inspector-title">
+                    {selectedBlock ? (KIND_LABEL[selectedBlock.kind] ?? selectedBlock.kind)
+                      : selectedGroup ? 'Mechanism box' : 'Plotter'}
+                  </span>
+                  <span className="node-id">{selected}</span>
+                  <div className="spacer" />
+                  <button className="iconbtn" aria-label="Close inspector"
+                    onClick={clearSelection}>×</button>
+                </div>
+                <div className="inspector-body">
+                  {selectedGroup ? (
+                    <>
+                      <div className="field">
+                        <label>Name</label>
+                        <input
+                          type="text"
+                          value={((selectedGroup.data as Record<string, unknown>)?.label as string) ?? ''}
+                          onChange={(ev) => renameGroup(selectedGroup.id, ev.target.value)}
+                        />
+                        <div className="hint">
+                          Holds {groups.find((g) => g.id === selectedGroup.id)?.memberIds.length ?? 0} blocks.
+                          A block belongs to the box its centre sits in, and a box
+                          holds one motor chain
+                        </div>
+                      </div>
+                      <div className="field">
+                        <label>
+                          <input
+                            type="checkbox"
+                            style={{ width: 'auto', marginRight: 8 }}
+                            checked={((selectedGroup.data as Record<string, unknown>)?.moveContents) !== false}
+                            onChange={(ev) => setNodes((ns) => ns.map((n) =>
+                              (n.id === selectedGroup.id ? { ...n, data: { ...n.data, moveContents: ev.target.checked } } : n)))}
+                          />
+                          Move blocks with the box
+                        </label>
+                        <div className="hint">
+                          Turn off to move or resize the box on its own
+                        </div>
+                      </div>
+                      <button className="btn" style={{ width: '100%' }} onClick={removeSelected}>
+                        Remove box
+                      </button>
+                    </>
+                  ) : selectedPlotter ? (
+                    <>
+                      <div className="field">
+                        <label>Name</label>
+                        <input
+                          type="text"
+                          value={((selectedPlotter.data as Record<string, unknown>)?.title as string) ?? ''}
+                          onChange={(ev) => renamePlotter(selectedPlotter.id, ev.target.value)}
+                        />
+                        <div className="hint">
+                          The chart heading. Wire hex ports into the Y input to add series
+                        </div>
+                      </div>
+                      <button className="btn" style={{ width: '100%' }} onClick={removeSelected}>
+                        Remove plotter
+                      </button>
+                    </>
+                  ) : (
+                    <Inspector
+                      block={selectedBlock} onChange={updateBlock} onDelete={removeSelected}
+                      controlled={motorIsControlled}
+                      sourceOptions={controllerSources}
+                      sourceUnit={controllerUnit}
+                      stateControllers={
+                        selectedBlock?.kind === 'state'
+                          ? (stateGroups.find((g) => g.blockId === selectedBlock.id)?.controllerIds ?? [])
+                              .map((cid) => {
+                                const grp = stateGroups.find((g) => g.blockId === selectedBlock.id)!;
+                                const ctrlBlock = blockById.get(cid);
+                                let unit = '';
+                                if (ctrlBlock?.kind === 'voltage') unit = 'V';
+                                else if (ctrlBlock?.kind === 'pid' || ctrlBlock?.kind === 'bangbang') {
+                                  for (const b of blocks) {
+                                    const ch = channelsFor(b).find((c) => c.key === ctrlBlock.source);
+                                    if (ch) { unit = ch.unit; break; }
+                                  }
+                                }
+                                return { id: cid, label: grp.controllerLabels[cid] ?? cid, unit };
+                              })
+                          : undefined
+                      }
+                    />
+                  )}
+                </div>
+              </aside>
+            )}
           </div>
         ) : view === 'actions' ? (
           <ActionsView programs={programs} actions={actions} groups={stateGroups}
@@ -1269,223 +1363,162 @@ export default function App() {
           </div>
         ) : (
           <div className="graphs-wrap">
-            {plotterNodes.length === 0 && (
-              <div className="empty" style={{ padding: 40, textAlign: 'center' }}>
-                No plotters yet. Add one from the Output section on the Design tab.
-              </div>
-            )}
-            {!result && plotterNodes.length > 0 && (
-              <div className="empty" style={{ padding: 40, textAlign: 'center' }}>
-                Nothing simulated yet — fix the design or press Run now.
-              </div>
-            )}
-            {result && plotterNodes.map((p) => {
-              const s = seriesByPlotter.get(p.id) ?? [];
-              const title = ((p.data as Record<string, unknown>).title as string) || p.id;
-              return (
-                <section className="graphcard" key={p.id}>
-                  <div className="graphcard-head">
-                    <h3 className="graphcard-title">{title}</h3>
-                    <span className="node-id">{p.id}</span>
-                    <div className="spacer" />
-                    {s.map((x) => (
-                      <span className="legend-item" key={x.key} style={{ padding: 0 }}>
-                        <span className="swatch" style={{ background: x.color }} />
-                        {x.label}
-                      </span>
-                    ))}
-                  </div>
-                  {s.length > 0
-                    ? <Chart time={result.time} series={s} height={200} />
-                    : <div className="empty" style={{ padding: '28px 0', textAlign: 'center' }}>
-                        No series — wire a hex port into this plotter’s Y input.
-                      </div>}
-                </section>
-              );
-            })}
+            <div className="graphs-inner">
+              {plotterNodes.length === 0 && (
+                <div className="empty-state">
+                  No plotters yet. Add one from the Design tab and wire a hex port into it
+                </div>
+              )}
+              {!result && plotterNodes.length > 0 && (
+                <div className="empty-state">
+                  Nothing to plot until the design compiles. The status bar says what is wrong
+                </div>
+              )}
+              {result && plotterNodes.map((p) => {
+                const s = seriesByPlotter.get(p.id) ?? [];
+                const title = ((p.data as Record<string, unknown>).title as string) || p.id;
+                return (
+                  <section className="graphcard" key={p.id}>
+                    <div className="graphcard-head">
+                      <h3 className="graphcard-title">{title}</h3>
+                      <div className="spacer" />
+                      {s.map((x) => (
+                        <span className="legend-item" key={x.key} style={{ padding: 0 }}>
+                          <span className="swatch" style={{ background: x.color }} />
+                          {x.label}
+                        </span>
+                      ))}
+                    </div>
+                    {s.length > 0
+                      ? <Chart time={result.time} series={s} height={240} />
+                      : <div className="empty" style={{ padding: '24px 0', textAlign: 'center' }}>
+                          No series. Wire a hex port into this plotter’s Y input
+                        </div>}
+                  </section>
+                );
+              })}
+            </div>
           </div>
         )}
-
-        <aside className="rail rail-r">
-          <h2 className="railhead">
-            {selectedBlock ? `${selectedBlock.kind} · ${selectedBlock.id}` : 'Inspector'}
-          </h2>
-          {selected && groupNodes.some((g) => g.id === selected) ? (
-            <div className="field">
-              <label>Mechanism name</label>
-              <input
-                type="text"
-                value={((groupNodes.find((g) => g.id === selected)?.data as Record<string, unknown>)?.label as string) ?? ''}
-                onChange={(ev) => renameGroup(selected, ev.target.value)}
-              />
-              <div className="hint">
-                Blocks whose centre sits inside the box belong to it. A box has
-                to hold exactly one complete chain — a motor, its gears, and the
-                solid it drives. Drag its edges to resize.
-              </div>
-              <div className="hint" style={{ marginTop: 6 }}>
-                Holding <b>{groups.find((g) => g.id === selected)?.memberIds.length ?? 0}</b> blocks.
-              </div>
-              <label style={{ marginTop: 10, display: 'block' }}>
-                <input
-                  type="checkbox"
-                  style={{ width: 'auto', marginRight: 6 }}
-                  checked={((groupNodes.find((g) => g.id === selected)?.data as Record<string, unknown>)?.moveContents) !== false}
-                  onChange={(ev) => setNodes((ns) => ns.map((n) =>
-                    (n.id === selected ? { ...n, data: { ...n.data, moveContents: ev.target.checked } } : n)))}
-                />
-                Move blocks with the box
-              </label>
-              <div className="hint">
-                On by default. Turn it off to reposition or resize the box
-                without disturbing what is inside it.
-              </div>
-              <button className="btn" style={{ width: '100%', marginTop: 10 }}
-                onClick={removeSelected}>
-                Remove box
-              </button>
-            </div>
-          ) : selected && plotterIds.has(selected) ? (
-            <div className="field">
-              <label>Plotter name</label>
-              <input
-                type="text"
-                value={((plotterNodes.find((p) => p.id === selected)?.data as Record<string, unknown>)?.title as string) ?? ''}
-                onChange={(ev) => renamePlotter(selected, ev.target.value)}
-              />
-              <div className="hint">
-                Shown as the chart heading on the Graphs tab. Wire hex ports
-                into this plotter’s Y input to add series.
-              </div>
-              <button className="btn" style={{ width: '100%', marginTop: 10 }}
-                onClick={removeSelected}>
-                Remove plotter
-              </button>
-            </div>
-          ) : (
-            <Inspector
-              block={selectedBlock} onChange={updateBlock} onDelete={removeSelected}
-              controlled={motorIsControlled}
-              sourceOptions={controllerSources}
-              sourceUnit={controllerUnit}
-              stateControllers={
-                selectedBlock?.kind === 'state'
-                  ? (stateGroups.find((g) => g.blockId === selectedBlock.id)?.controllerIds ?? [])
-                      .map((cid) => {
-                        const grp = stateGroups.find((g) => g.blockId === selectedBlock.id)!;
-                        const ctrlBlock = blockById.get(cid);
-                        let unit = '';
-                        if (ctrlBlock?.kind === 'voltage') unit = 'V';
-                        else if (ctrlBlock?.kind === 'pid' || ctrlBlock?.kind === 'bangbang') {
-                          for (const b of blocks) {
-                            const ch = channelsFor(b).find((c) => c.key === ctrlBlock.source);
-                            if (ch) { unit = ch.unit; break; }
-                          }
-                        }
-                        return { id: cid, label: grp.controllerLabels[cid] ?? cid, unit };
-                      })
-                  : undefined
-              }
-            />
-          )}
-        </aside>
       </div>
 
-      <section className="results">
-        <div className="results-head">
-          <h2 className="railhead" style={{ margin: 0 }}>Results</h2>
-          {result ? (
-            <>
-              <span className="stat">total peak <b>{result.peakCurrent.toFixed(0)} A</b></span>
-              <span className={`stat ${result.minBusVoltage < 6.3 ? 'warn' : 'good'}`}>
-                min bus <b>{result.minBusVoltage.toFixed(2)} V</b>
-              </span>
-              <span className="stat">dt <b>{(result.dt * 1000).toFixed(3)} ms</b></span>
-            </>
-          ) : (
-            <span className="stat" style={{ color: 'var(--ink-3)' }}>Nothing simulated yet</span>
-          )}
-        </div>
-
-        {result && result.mechanisms.length > 0 && (
-          <div className="results-head" style={{ borderTop: 'none', flexWrap: 'wrap', rowGap: 4 }}>
-            {result.mechanisms.map((m) => (
+      {view === 'canvas' && (
+        <section className={`results${dockOpen ? ' open' : ''}`}>
+          <div className="results-head">
+            <span className="results-title">{focusedTitle ?? 'Results'}</span>
+            {result?.mechanisms.map((m) => (
               <span key={m.solidId} className="mechstat">
-                <b className="mechstat-name">{m.solidId}</b>
+                <span className="mechstat-name">{m.solidId}</span>
                 {m.timeToTarget !== undefined && (
-                  <span className="stat">
-                    settle <b>{m.timeToTarget === null ? '—' : `${m.timeToTarget.toFixed(3)}s`}</b>
+                  <span className="stat" title="Time to reach the target">
+                    settle <b>{m.timeToTarget === null ? '—' : `${m.timeToTarget.toFixed(3)} s`}</b>
                   </span>
                 )}
                 {m.overshoot !== null && (
-                  <span className={`stat ${m.overshoot > 2 ? 'warn' : 'good'}`}>
-                    OS <b>{m.overshoot.toFixed(2)}</b>
+                  <span className={`stat ${m.overshoot > 2 ? 'warn' : 'good'}`} title="Overshoot past the target">
+                    over <b>{m.overshoot.toFixed(2)}</b>
                   </span>
                 )}
                 {m.steadyStateError !== null && (
-                  <span className="stat">ss <b>{m.steadyStateError.toFixed(2)}</b></span>
+                  <span className="stat" title="Steady-state error">
+                    error <b>{m.steadyStateError.toFixed(2)}</b>
+                  </span>
                 )}
-                <span className="stat">peak <b>{m.peakCurrent.toFixed(0)}A</b></span>
-                <span className="stat">τ<sub>m</sub> <b>{(m.timeConstant * 1000).toFixed(1)}ms</b></span>
+                <span className="stat">peak <b>{m.peakCurrent.toFixed(0)} A</b></span>
               </span>
             ))}
-          </div>
-        )}
-
-        <div className="results-body">
-          <div className="chartbox">
-            {result && series.length > 0
-              ? <Chart time={result.time} series={series} />
-              : <div className="empty" style={{ padding: '40px 0', textAlign: 'center' }}>
-                  {result
-                    ? 'Connect a hex port to the plotter’s Y input to draw a trace.'
-                    : 'Press Run simulation to see traces.'}
-                </div>}
+            <div className="spacer" />
+            <button className="btn quiet" onClick={() => setDockOpen((v) => !v)}
+              aria-expanded={dockOpen}>
+              {dockOpen ? 'Hide chart' : 'Show chart'}
+            </button>
           </div>
 
-          <div className="legend">
-            <h2 className="railhead">
-              {focusedPlotterId
-                ? `Y series · ${((plotterNodes.find((p) => p.id === focusedPlotterId)?.data as Record<string, unknown>)?.title as string) || focusedPlotterId}`
-                : 'Y series'}
-            </h2>
-            {plotterNodes.length === 0 && (
-              <div className="empty">No plotters. Add one from the Output palette.</div>
-            )}
-            {plotterNodes.length > 0 && focusedEdges.length === 0 && (
-              <div className="empty">Drag from any block’s hex port to this plotter.</div>
-            )}
-            {focusedEdges.map((e) => {
-              const src = blockById.get(e.source);
-              if (!src) return null;
-              const chans = channelsFor(src);
-              const key = (e.data as { channel?: string } | undefined)?.channel ?? chans[0].key;
-              const s = series.find((x) => x.key === key);
-              return (
-                <div key={e.id} className="channel-row">
-                  <span className="swatch" style={{ background: s?.color ?? 'var(--ink-3)' }} />
-                  <select
-                    value={key}
-                    onChange={(ev) => setEdges((eds) => eds.map((x) =>
-                      x.id === e.id ? { ...x, data: { channel: ev.target.value } } : x))}
-                  >
-                    {chans.map((c) => (
-                      <option key={c.key} value={c.key}>{src.id} · {c.label}</option>
-                    ))}
-                  </select>
-                  <button className="iconbtn" aria-label="Remove series"
-                    onClick={() => setEdges((eds) => eds.filter((x) => x.id !== e.id))}>×</button>
-                </div>
-              );
-            })}
-            {droppedSeries > 0 && (
-              <div className="empty" style={{ color: 'var(--danger)' }}>
-                {droppedSeries} series hidden — a chart holds two unit scales, not three.
+          {dockOpen && (
+            <div className="results-body">
+              <div className="chartbox">
+                {result && series.length > 0
+                  ? <Chart time={result.time} series={series} height={200} />
+                  : <div className="empty" style={{ padding: '40px 0', textAlign: 'center' }}>
+                      {result
+                        ? 'Drag from a hex port to a plotter’s Y input to draw a trace'
+                        : 'No traces until the design compiles'}
+                    </div>}
               </div>
-            )}
-          </div>
+
+              <div className="legend">
+                {plotterNodes.length === 0 && (
+                  <div className="empty">No plotters. Add one from the palette</div>
+                )}
+                {plotterNodes.length > 0 && focusedEdges.length === 0 && (
+                  <div className="empty">Drag from any block’s hex port to this plotter</div>
+                )}
+                {focusedEdges.map((e) => {
+                  const src = blockById.get(e.source);
+                  if (!src) return null;
+                  const chans = channelsFor(src);
+                  const key = (e.data as { channel?: string } | undefined)?.channel ?? chans[0].key;
+                  const s = series.find((x) => x.key === key);
+                  return (
+                    <div key={e.id} className="channel-row">
+                      <span className="swatch" style={{ background: s?.color ?? 'var(--ink-3)' }} />
+                      <select
+                        value={key}
+                        aria-label="Series channel"
+                        onChange={(ev) => setEdges((eds) => eds.map((x) =>
+                          x.id === e.id ? { ...x, data: { channel: ev.target.value } } : x))}
+                      >
+                        {chans.map((c) => (
+                          <option key={c.key} value={c.key}>{src.id} · {c.label}</option>
+                        ))}
+                      </select>
+                      <button className="iconbtn" aria-label="Remove series"
+                        onClick={() => setEdges((eds) => eds.filter((x) => x.id !== e.id))}>×</button>
+                    </div>
+                  );
+                })}
+                {droppedSeries > 0 && (
+                  <div className="hint" style={{ color: 'var(--danger)' }}>
+                    {droppedSeries} series hidden. A chart holds two unit scales
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      <footer className="statusbar">
+        <div className={`status ${error ? 'err' : compiled ? 'ok' : ''}`}>
+          <span className="status-dot" />
+          {error ? <span>{error}</span> : compiled ? (
+            compiled.mechanisms.length === 1 ? (
+              <span className="stat">
+                ratio <b>{compiled.mechanisms[0].ratio.toFixed(1)}:1</b>
+                <span className="sep"> / </span>
+                efficiency <b>{compiled.mechanisms[0].efficiency.toFixed(3)}</b>
+                <span className="sep"> / </span>
+                inertia <b>{compiled.mechanisms[0].inertiaSolid.toFixed(4)}</b> kg·m²
+              </span>
+            ) : (
+              <span className="stat">
+                <b>{compiled.mechanisms.length}</b> mechanisms on one bus
+              </span>
+            )
+          ) : <span>Not solved yet</span>}
         </div>
-      </section>
+        <div className="spacer" />
+        {result && !error && (
+          <>
+            <span className="stat">peak <b>{result.peakCurrent.toFixed(0)} A</b></span>
+            <span className={`stat ${result.minBusVoltage < 6.3 ? 'warn' : 'good'}`}
+              title="Lowest bus voltage in the run. The roboRIO browns out at 6.3 V">
+              min bus <b>{result.minBusVoltage.toFixed(2)} V</b>
+            </span>
+            <span className="stat" title="Solver timestep">step <b>{(result.dt * 1000).toFixed(3)} ms</b></span>
+          </>
+        )}
+      </footer>
     </div>
   );
 }

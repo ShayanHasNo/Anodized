@@ -271,7 +271,7 @@ export function MotionView({
             aria-label="Size of each mechanism drawing"
           />
           <button className="btn" onClick={() => setCardWidth(DEFAULT_CARD_WIDTH)}
-            title="Back to the default size">Reset</button>
+            title="Back to the default size">Reset size</button>
         </div>
       </div>
 
