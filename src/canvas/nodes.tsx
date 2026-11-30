@@ -1,5 +1,5 @@
 import { Handle, Position, NodeResizer, NodeProps } from '@xyflow/react';
-import { Block, PortType } from '../sim/blocks';
+import { Block, PortType, stageCount } from '../sim/blocks';
 import { MOTORS } from '../sim/motors';
 
 export const TYPE_COLOR: Record<PortType, string> = {
@@ -164,7 +164,9 @@ export function SolidNode({ data, id, selected }: NodeProps) {
     <Shell kind="solid" id={id} selected={selected} hasError={hasError}
       title={`${b.mass} kg`}
       sub={<>{GRAVITY_LABEL[b.gravityMode]}<br />
-        {linear ? 'J from drum radius' : `J = ${(b.inertia ?? 0).toFixed(3)} kg·m²`}</>}>
+        {!linear ? `J = ${(b.inertia ?? 0).toFixed(3)} kg·m²`
+          : stageCount(b) > 1 ? `${stageCount(b)}-stage ${b.rigging ?? 'cascade'}`
+          : 'J from drum radius'}</>}>
       <Port id="in" type={linear ? 'linear' : 'rotational'} direction="in" position={Position.Left} offset="60%" />
       <span className="handle-tag" style={{ top: -20, left: 100 }}>mount</span>
       <Port id="mount" type="mount" direction="in" position={Position.Top} offset="50%" />

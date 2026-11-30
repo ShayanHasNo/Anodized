@@ -7,7 +7,7 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
-import { Block, PROGRAMMING_KINDS, PORT_SHAPE, PortType, canConnect, portsFor, channelsFor, Edge as SimEdge } from './sim/blocks';
+import { Block, PROGRAMMING_KINDS, PORT_SHAPE, PortType, canConnect, portsFor, channelsFor, stageExtensions, Edge as SimEdge } from './sim/blocks';
 import { compile, inertia, CompileError, type MechanismGroup } from './sim/compile';
 import { simulate, createRun, type Run, type SimResult } from './sim/solver';
 import { nodeTypes, TYPE_COLOR, KIND_LABEL } from './canvas/nodes';
@@ -358,6 +358,100 @@ export default function App() {
       data: { block: b },
     }));
     setSelected(b.id);
+  };
+
+  /**
+   * Drops a complete, wired mechanism onto the canvas.
+   *
+   * These are the two shapes that take the most wiring to build by hand and
+   * the most care to get right: a multi-stage elevator, and an arm carrying a
+   * powered wrist. Each lands below whatever is already there, in its own
+   * mechanism box, fed from the existing battery (or a new one).
+   */
+  const addStarter = (which: 'cascade' | 'wristArm') => {
+    const mk = (b: Block, x: number, y: number): Node =>
+      ({ id: b.id, type: b.kind, position: { x, y }, data: { block: b } });
+    const top = nodes.reduce((m, n) => Math.max(m, n.position.y + (n.height ?? 120)), 0) + 80;
+    const left = 210;
+
+    const added: Node[] = [];
+    const boxes: Node[] = [];
+    const wires: RFEdge[] = [];
+    let battery: Block | undefined = blocks.find((b) => b.kind === 'battery');
+    if (!battery) {
+      const fresh = makeBlock('battery');
+      added.push(mk(fresh, 20, top + 40));
+      battery = fresh;
+    }
+    const batteryId = battery.id;
+
+    /** One motor -> gear -> solid chain with a PID, inside its own box. */
+    const chain = (
+      label: string, x: number, y: number,
+      motor: Partial<Extract<Block, { kind: 'motor' }>>,
+      gear: Partial<Extract<Block, { kind: 'gear' }>>,
+      solid: Partial<Extract<Block, { kind: 'solid' }>>,
+      pid: Partial<Extract<Block, { kind: 'pid' }>>,
+    ) => {
+      const m = { ...makeBlock('motor'), duty: 0, ...motor } as Block;
+      const g = { ...makeBlock('gear'), ...gear } as Block;
+      const s = { ...makeBlock('solid'), ...solid } as Block;
+      const c = { ...makeBlock('pid'), source: `${s.id}.position`, ...pid } as Block;
+      boxes.push({
+        id: nextId('mech'), type: 'group', position: { x, y },
+        width: 700, height: 340, data: { label, moveContents: true }, zIndex: -1,
+      });
+      added.push(mk(m, x + 40, y + 45), mk(g, x + 270, y + 45), mk(s, x + 500, y + 45), mk(c, x + 40, y + 245));
+      const linear = (s as Extract<Block, { kind: 'solid' }>).gravityMode === 'constant';
+      wires.push(
+        edge(batteryId, 'out', m.id, 'power', 'electrical'),
+        edge(m.id, 'out', g.id, 'in', 'rotational'),
+        edge(g.id, 'out', s.id, 'in', linear ? 'linear' : 'rotational'),
+        { ...edge(s.id, 'signal', c.id, 'measure', 'signal'), data: { channel: `${s.id}.position` } },
+        edge(c.id, 'command', m.id, 'command', 'control'),
+      );
+      return s;
+    };
+
+    if (which === 'cascade') {
+      chain('Elevator', left, top,
+        { motorId: 'krakenX60', count: 2, currentLimit: 40 },
+        { ratio: 12, efficiency: 0.9, linearOutput: true, radius: 0.022 },
+        {
+          gravityMode: 'constant', mass: 5, stages: 3, rigging: 'cascade',
+          stageMass: 2, stageTravel: 0.5, friction: 0.3, inertia: undefined, cgRadius: undefined,
+        },
+        { target: 1.2, kP: 6, kI: 0, kD: 0.3, kF: 0.04 });
+    } else {
+      const arm = chain('Arm', left, top,
+        { motorId: 'krakenX60', count: 2, currentLimit: 40 },
+        { ratio: 80, efficiency: 0.9 },
+        {
+          gravityMode: 'angleDependent', mass: 5, inertia: inertia.rodAboutEnd(5, 0.8),
+          cgRadius: 0.4, tipRadius: 0.8, friction: 0.5,
+        },
+        { target: 60, kP: 0.03, kI: 0, kD: 0.004, kF: 0 });
+      const wrist = chain('Wrist', left, top + 400,
+        { motorId: 'neo', count: 1, currentLimit: 30 },
+        { ratio: 60, efficiency: 0.9 },
+        {
+          gravityMode: 'angleDependent', mass: 1.5, inertia: inertia.rodAboutEnd(1.5, 0.3),
+          cgRadius: 0.15, tipRadius: 0.3, friction: 0.2,
+        },
+        { target: -45, kP: 0.02, kI: 0, kD: 0.002, kF: 0 });
+      const joint = makeBlock('joint');
+      added.push(mk(joint, left + 760, top + 230));
+      wires.push(
+        edge(arm.id, 'tip', joint.id, 'parent', 'mount'),
+        edge(joint.id, 'child', wrist.id, 'mount', 'mount'),
+      );
+    }
+
+    // Boxes go first so they render behind the blocks they hold.
+    setNodes((ns) => [...boxes, ...ns, ...added]);
+    setEdges((es) => es.concat(wires));
+    setView('canvas');
+    requestAnimationFrame(() => flow.current?.fitView({ duration: 300, padding: 0.15 }));
   };
 
   const updateBlock = (b: Block) =>
@@ -796,6 +890,28 @@ export default function App() {
            beside the elevator instead of drawn riding on it. */
         parentId: m.parentOwnerSolidId ?? m.parentSolidId,
         inheritsParentAngle,
+        /* A multi-stage elevator's own stages, as extensions relative to the
+           stage below. The setpoint is split the same way the solver splits
+           the position, so the marker lands where the carriage will. */
+        ownStages: (() => {
+          if (m.stageKeys.length < 2) return [];
+          const toMetres = conversionFactor(posUnit, 'm');
+          const targets = setpoint === null ? null
+            : stageExtensions(solid, setpoint * toMetres).map((v) => v / toMetres);
+          return m.stageKeys.map((key, k) => {
+            const sdata = result.data[key] ?? new Float64Array();
+            let smax = targets ? targets[k] : 0;
+            for (let j = 0; j < sdata.length; j++) if (sdata[j] > smax) smax = sdata[j];
+            if (solid.stageTravel && solid.stageTravel > 0) {
+              smax = Math.max(smax, solid.stageTravel / toMetres);
+            }
+            return {
+              label: k === m.stageKeys.length - 1 ? 'carriage' : `stage ${k + 1}`,
+              position: sdata, min: 0, max: smax,
+              setpoint: targets ? targets[k] : null,
+            };
+          });
+        })(),
         passiveStages: m.passiveChildIds.map((pid) => {
           const pdata = result.data[`${pid}.position`];
           let plo = Infinity, phi = -Infinity;
@@ -1213,6 +1329,18 @@ export default function App() {
                 {blockRow('waitUntil', 'Wait until', 'boolean', 'Latches true once its input fires')}
                 {blockRow('while', 'While', 'boolean', 'Holds a state only while its input is true')}
                 {blockRow('trigger', 'Trigger', 'boolean', 'A switch you flip by hand in Motion')}
+              </>
+            )}
+
+            {layer === 'design' && (
+              <>
+                <h2 className="railhead">Starters</h2>
+                {paletteRow('Cascade elevator', PORT_SHAPE.linear, TYPE_COLOR.linear,
+                  () => addStarter('cascade'),
+                  'A wired three-stage elevator with a controller')}
+                {paletteRow('Arm with wrist', PORT_SHAPE.rotational, TYPE_COLOR.rotational,
+                  () => addStarter('wristArm'),
+                  'A wired arm carrying a powered wrist on a joint')}
               </>
             )}
 

@@ -26,6 +26,13 @@ export interface MotionMech {
   parentId: string | null;
   /** True when a revolute joint carries the parent's orientation into this one. */
   inheritsParentAngle: boolean;
+  /**
+   * A multi-stage elevator's own stages, lowest first, each as its extension
+   * relative to the stage below. Empty for a single-stage mechanism.
+   */
+  ownStages: {
+    label: string; position: Float64Array; min: number; max: number; setpoint: number | null;
+  }[];
   /** Unpowered stages carried by this mechanism, already sampled per frame. */
   passiveStages: { id: string; position: Float64Array; min: number; max: number }[];
 }
@@ -186,14 +193,23 @@ export function MotionView({
     let tail: MotionMech | undefined;
 
     for (;;) {
-      stages.push({
-        label: cur.label,
-        position: cur.position[i] ?? 0,
-        min: cur.posMin,
-        max: cur.posMax,
-        setpoint: cur.setpoint,
-        powered: true,
-      });
+      if (cur.ownStages.length > 1) {
+        // One block that is already a stack: draw each of its stages. Only the
+        // lowest is on the cable directly; the rest are lifted by the rigging.
+        cur.ownStages.forEach((st, k) => stages.push({
+          label: st.label, position: st.position[i] ?? 0,
+          min: st.min, max: st.max, setpoint: st.setpoint, powered: k === 0,
+        }));
+      } else {
+        stages.push({
+          label: cur.label,
+          position: cur.position[i] ?? 0,
+          min: cur.posMin,
+          max: cur.posMax,
+          setpoint: cur.setpoint,
+          powered: true,
+        });
+      }
       // Unpowered stages carried by this one are cascade stages too -- a
       // single-motor cascade is exactly this shape: one powered stage plus
       // however many rigged stages riding on it.

@@ -17,6 +17,7 @@ import {
   System, Mechanism, MechanismGroup, ResolvedStateGroup, ConditionNode, TransitionRule,
 } from '../sim/compile';
 import { UNITS } from '../sim/units';
+import { stageCount } from '../sim/blocks';
 import { MOTORS } from '../sim/motors';
 import type { Action, Program, ActionStep } from '../ActionsView';
 import type { ZipEntry } from './zip';
@@ -121,7 +122,7 @@ function gains27(p: SubsystemPlan): Gains27 {
     // deadband saturates at the same error the bang-bang switched at.
     kP = (c.output * NOMINAL_VOLTS) / Math.max(1e-6, c.deadband);
   }
-  const kG = p.archetype === 'flywheel' ? 0 : voltsForOutputTorque(m, m.gravityTorque(0));
+  const kG = p.archetype === 'flywheel' ? 0 : voltsForOutputTorque(m, m.nominalGravityTorque);
   const kS = m.friction > 0 ? voltsForOutputTorque(m, m.friction) : 0;
   // Volts of back-EMF per display velocity unit: rotor rad/s per unit, over Kv.
   const rotorRadPerSecPerUnit = m.ratio / Math.max(1e-12, m.velScale);
@@ -162,7 +163,7 @@ function plan27(sys: System, groups: MechanismGroup[]): Plan27[] {
       });
     }
 
-    const perOutputRotation = m.linearDisplay ? 2 * Math.PI * (m.radius ?? 0) : 2 * Math.PI;
+    const perOutputRotation = m.linearDisplay ? 2 * Math.PI * (m.linearPerRad ?? 0) : 2 * Math.PI;
     const basePerRotorRotation = perOutputRotation / m.ratio;
     return {
       ...p, field, vendor,
@@ -243,13 +244,18 @@ ${p.mode === 'velocity' ? `  /** Volts of back-EMF per ${p.velUnit}. */
 ` : ''}
   /** How close counts as there, in ${unit}. */
   public static final double TOLERANCE = ${num(toleranceFor(p))};
-${p.mode === 'position' ? `
-  // TODO: replace this — the simulator has no hard stops, so it cannot know
-  // the real range of travel. Setpoints are clamped to it once enabled.
+${p.mode !== 'position' ? '' : m.thetaMin !== null && m.thetaMax !== null ? `
+  // The hard stops from the design. Setpoints are clamped inside them.
+  public static final boolean SOFT_LIMITS_ENABLED = true;
+  public static final double MIN_POSITION = ${num(m.thetaMin * m.posScale)};
+  public static final double MAX_POSITION = ${num(m.thetaMax * m.posScale)};
+` : `
+  // TODO: replace this — the design has no hard stops, so the real range of
+  // travel is unknown. Setpoints are clamped to it once enabled.
   public static final boolean SOFT_LIMITS_ENABLED = false;
   public static final double MIN_POSITION = 0.0;
   public static final double MAX_POSITION = 0.0;
-` : ''}` : '';
+`}` : '';
 
   const gravityComment = p.archetype === 'arm'
     ? 'Gravity torque on the output with the arm level, N·m'
@@ -263,7 +269,7 @@ public final class ${N}Constants {
   public static final int CURRENT_LIMIT_AMPS = ${Math.round(m.motorBlock.currentLimit)};
   public static final double MAX_VOLTAGE = ${num(NOMINAL_VOLTS, 1)};
 
-  /** ${p.posUnit} per rotor rotation: ${num(m.ratio, 4)}:1${m.linearDisplay ? ` onto a ${num(m.radius ?? 0, 5)} m drum` : ''}. */
+  /** ${p.posUnit} per rotor rotation: ${num(m.ratio, 4)}:1${m.linearDisplay ? ` onto a ${num(m.radius ?? 0, 5)} m drum${stageCount(m.solid) > 1 ? `, ${stageCount(m.solid)}-stage ${m.solid.rigging ?? 'cascade'}` : ''}` : ''}. */
   public static final double POSITION_PER_MOTOR_ROTATION = ${num(p.posPerRotation, 8)};
   /** ${p.velUnit} per rotor rotation per second. */
   public static final double VELOCITY_PER_MOTOR_RPS = ${num(p.velPerRps, 8)};
@@ -282,7 +288,7 @@ ${goals}
   public static final double SIM_INERTIA = ${num(m.jEffOutput, 8)};
   public static final double SIM_FRICTION_TORQUE = ${num(m.friction, 6)};
   /** ${gravityComment}. */
-  public static final double SIM_GRAVITY_TORQUE = ${num(p.archetype === 'flywheel' ? 0 : m.gravityTorque(0), 6)};
+  public static final double SIM_GRAVITY_TORQUE = ${num(p.archetype === 'flywheel' ? 0 : m.nominalGravityTorque, 6)};
   public static final double SIM_POSITION_PER_RADIAN = ${num(m.posScale, 8)};
   public static final double SIM_VELOCITY_PER_RAD_PER_SEC = ${num(m.velScale, 8)};
   public static final double SIM_START_POSITION = ${num(m.theta0 * m.posScale)};
@@ -1675,6 +1681,12 @@ export function generateCmd3(
       });
     } else {
       warnings.push(`${N} uses ${p.mech.motorBlock.motorId}, which has no hardware template — Robot.java leaves its real IO empty.`);
+    }
+    if (stageCount(p.mech.solid) > 1 && (p.mech.solid.rigging ?? 'cascade') === 'continuous') {
+      warnings.push(`${N} is continuously rigged; its exported gravity feedforward and sim use the load at the bottom of travel.`);
+    }
+    if (p.mode === 'position' && p.mech.thetaMin !== null && p.mech.thetaMax !== null) {
+      warnings.push(`${N} has hard stops in the design; they were exported as its soft limits.`);
     }
     if (p.mech.controller?.kind === 'bangbang') {
       warnings.push(`${N} was bang-bang in the simulator; it exported as a proportional loop that saturates at the same error.`);

@@ -114,6 +114,43 @@ export interface GearBlock {
 }
 
 export type GravityMode = 'none' | 'constant' | 'angleDependent';
+export type Rigging = 'cascade' | 'continuous';
+
+/** Moving stages in an elevator solid, carriage included. Always at least 1. */
+export function stageCount(solid: { gravityMode: GravityMode; stages?: number }): number {
+  if (solid.gravityMode !== 'constant') return 1;
+  return Math.max(1, Math.min(8, Math.round(solid.stages ?? 1)));
+}
+
+/**
+ * How far each stage sits above the stage below it, for a given carriage
+ * height in metres. Index 0 is the lowest moving stage and the last entry is
+ * the carriage; the entries always sum to the carriage height.
+ *
+ * Shared by the solver (which records it) and the Motion tab (which needs it
+ * for the setpoint marker), so the drawing cannot disagree with the data.
+ */
+export function stageExtensions(
+  solid: { gravityMode: GravityMode; stages?: number; rigging?: Rigging; stageTravel?: number },
+  carriage: number,
+): number[] {
+  const n = stageCount(solid);
+  if (n === 1) return [carriage];
+  const travel = solid.stageTravel && solid.stageTravel > 0 ? solid.stageTravel : null;
+  if ((solid.rigging ?? 'cascade') === 'cascade' || travel === null) {
+    return Array.from({ length: n }, () => carriage / n);
+  }
+  // Continuous: the carriage (last entry) uses up its travel first, then the
+  // stage beneath it, and so on down.
+  const out = new Array<number>(n).fill(0);
+  let left = carriage;
+  for (let k = n - 1; k >= 0; k--) {
+    const take = k === 0 ? left : Math.max(0, Math.min(travel, left));
+    out[k] = take;
+    left -= take;
+  }
+  return out;
+}
 
 export interface SolidBlock {
   kind: 'solid';
@@ -138,6 +175,31 @@ export interface SolidBlock {
   tipRadius?: number;
   /** Coulomb friction torque at the output shaft, N-m. */
   friction: number;
+  /**
+   * Multi-stage elevator. `stages` counts every MOVING stage, the carriage
+   * included, so 1 (or unset) is a plain single-stage elevator. With more than
+   * one, `mass` is the carriage and `stageMass` is each of the stages below it.
+   * Only meaningful when gravityMode is 'constant'.
+   *
+   * The two riggings move differently for the same drum travel:
+   *   cascade    -- every stage extends at once, so the carriage travels
+   *                 `stages` times the cable and the motor feels each stage's
+   *                 weight multiplied by how far up the stack it sits
+   *   continuous -- one cable run; the carriage travels the cable 1:1 and the
+   *                 stages lift in turn, carriage first
+   */
+  stages?: number;
+  rigging?: Rigging;
+  /** Mass of each moving stage below the carriage, kg. */
+  stageMass?: number;
+  /** How far each stage extends relative to the one below it, m. Optional. */
+  stageTravel?: number;
+  /**
+   * Hard stops, in display units. The solver holds the mechanism at a stop and
+   * kills its velocity there. Unset means no stop on that side.
+   */
+  minPosition?: number;
+  maxPosition?: number;
   /**
    * Display units for this mechanism's position and velocity channels. The
    * solver never sees these -- they only affect what channels report, what a
@@ -494,11 +556,18 @@ export function channelsFor(block: Block): Channel[] {
       const linear = block.gravityMode === 'constant';
       const posUnit = block.positionUnit ?? (linear ? 'm' : 'deg');
       const velUnit = block.velocityUnit ?? (linear ? 'm/s' : 'deg/s');
+      const n = stageCount(block);
       return [
         { key: p('position'), label: 'Position', unit: posUnit, family: linear ? 'length' : 'angle' },
         { key: p('velocity'), label: 'Velocity', unit: velUnit, family: linear ? 'linearRate' : 'angularRate' },
         { key: p('acceleration'), label: 'Acceleration', unit: `${velUnit}²`, family: linear ? 'linearRate' : 'angularRate' },
         { key: p('gravityTorque'), label: 'Gravity torque', unit: 'N-m', family: 'torque' },
+        // One extension trace per stage of a multi-stage elevator.
+        ...(n > 1 ? Array.from({ length: n }, (_, k): Channel => ({
+          key: p(`stage${k + 1}`),
+          label: k === n - 1 ? 'Carriage extension' : `Stage ${k + 1} extension`,
+          unit: posUnit, family: 'length',
+        })) : []),
       ];
     }
     case 'joint':

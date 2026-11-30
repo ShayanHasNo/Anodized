@@ -202,7 +202,7 @@ export function planSubsystems(
     // Rotor rotations -> display units. A drum converts rotation to travel;
     // a rotational chain just divides by the reduction.
     const perOutputRotation = mech.linearDisplay
-      ? 2 * Math.PI * (mech.radius ?? 0)   // metres of cable per output turn
+      ? 2 * Math.PI * (mech.linearPerRad ?? 0)   // metres of carriage travel per output turn
       : 2 * Math.PI;                        // radians per output turn
     const toBase = UNITS[mode === 'velocity' ? velUnit : posUnit]?.toBase ?? 1;
     const unitsPerMotorRotation = perOutputRotation / mech.ratio / toBase;
@@ -316,7 +316,7 @@ function constantsFile(p: SubsystemPlan): string {
   ).join('\n');
 
   const conversionComment = m.linearDisplay
-    ? `   * One output rotation pays out 2*pi*r = ${num(2 * Math.PI * (m.radius ?? 0), 6)} m of cable,\n`
+    ? `   * One output rotation pays out 2*pi*r = ${num(2 * Math.PI * (m.linearPerRad ?? 0), 6)} m of travel,\n`
       + `   * and the rotor turns ${num(m.ratio, 4)} times per output rotation.`
     : `   * One output rotation is 2*pi rad, and the rotor turns ${num(m.ratio, 4)} times\n`
       + `   * per output rotation.`;
@@ -1042,8 +1042,8 @@ function simFile(p: SubsystemPlan): string {
       new ElevatorSim(
           DCMotor.${dc}(${count}),
           ${num(m.ratio, 4)},
-          ${num(m.solid.mass, 4)},
-          ${num(m.radius ?? 0.025, 5)},
+          ${num(m.inertiaSolid / Math.max(1e-12, (m.linearPerRad ?? 0.025) ** 2), 4)},
+          ${num(m.linearPerRad ?? 0.025, 5)},
           MIN_HEIGHT_METERS,
           MAX_HEIGHT_METERS,
           true,

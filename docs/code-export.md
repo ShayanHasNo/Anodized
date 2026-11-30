@@ -134,8 +134,13 @@ carries a `TODO: replace this` comment.
 
 - A mechanism jointed to a rotating parent uses its own angle for gravity
   feedforward, not its angle in the world. The export warns when this applies.
-- Unpowered cascade stages are folded into the driven stage's mass. They get no
-  class of their own.
+- A mechanism that carries others exports the load of the whole chain level
+  and extended. The app recomputes that load from the live pose; the exported
+  feedforward and sim do not.
+- A multi-stage elevator exports as one mechanism whose position is the
+  carriage height. Continuous rigging exports the load at the bottom of
+  travel, and the export warns.
+- Hard stops export as soft limits when both sides are set.
 - Bang-bang controllers export as a proportional loop that saturates at the
   same error.
 - Brushed motors have no hardware template. `Robot.java` leaves their real IO

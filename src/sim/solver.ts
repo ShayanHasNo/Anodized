@@ -18,8 +18,8 @@
  * different algorithm.
  */
 
-import { System, ConditionNode, Mechanism, G_ACCEL } from './compile';
-import { Channel, channelsFor } from './blocks';
+import { System, ConditionNode, Mechanism, G_ACCEL, chainLoad } from './compile';
+import { Channel, channelsFor, stageCount, stageExtensions } from './blocks';
 
 
 /**
@@ -108,6 +108,11 @@ export interface MechanismResult {
   parentOwnerSolidId: string | null;
   /** Ids of unpowered stages carried by this mechanism, in mount order. */
   passiveChildIds: string[];
+  /**
+   * Channel keys of a multi-stage elevator's own stages, lowest first and the
+   * carriage last. Empty for anything that is not one.
+   */
+  stageKeys: string[];
 }
 
 export interface SimResult {
@@ -136,6 +141,18 @@ export function timeConstant(m: Mechanism): number {
 
 /** Everything about one mechanism that stays constant across the whole run. */
 interface Branch {
+  /** True when jointed to another mechanism, above or below. */
+  inChain: boolean;
+  /** Gravity torque and body inertia at the current pose, refreshed each step. */
+  gravNow: number;
+  bodyInertiaNow: number;
+  /**
+   * Torque at this shaft from the accelerations of the mechanisms jointed onto
+   * it, summed as they are integrated and applied on the following step.
+   */
+  reaction: number;
+  /** Channel keys for a multi-stage elevator's stages; empty otherwise. */
+  stageKeys: string[];
   mech: Mechanism;
   n: number;
   R: number;   // motor winding resistance + this branch's own wire/breaker
@@ -200,36 +217,34 @@ export function createRun(sys: System, opts: RunOptions): Run {
     return {
       mech, n, R: Rm + rBranch, Kt, Kv, G: mech.ratio, eta: mech.efficiency,
       jEff: mech.jEffOutput, posScale, velScale, gearCum, measure,
+      inChain: mech.children.length > 0 || mech.parentMech !== null,
+      gravNow: 0, bodyInertiaNow: mech.inertiaSolid, reaction: 0,
       theta: mech.theta0, omega: 0, integral: 0, prevMeas: NaN,
       measMin: Infinity, measMax: -Infinity, lastErr: 0,
       startMeas: mech.theta0 * posScale, peakCurrent: 0, timeToTarget: null,
+      stageKeys: stageCount(mech.solid) > 1
+        ? Array.from({ length: stageCount(mech.solid) }, (_, k) => `${mech.solid.id}.stage${k + 1}`)
+        : [] as string[],
     };
   });
 
-  /* For a revolute joint's child, gravity depends on the WHOLE ancestor
-     chain's angle, not just the immediate parent -- a gripper on a wrist on
-     an arm needs arm.theta + wrist.theta, because its true world orientation
-     includes both. This is live state, looked up here rather than folded
-     into a closure at compile time, since it changes every step.
-
-     Only a ROTATING ancestor contributes. An elevator's theta is its drum's
-     shaft angle, which climbs continuously as the carriage rises and says
-     nothing about orientation -- an arm mounted on an elevator carriage
-     stays level as it goes up, so that link's own contribution is zero, but
-     the walk continues past it in case there's a rotating ancestor above. */
+  /* Mechanisms that are part of a jointed chain get their gravity load and
+     inertia from the chain's live pose (see chainLoad in compile.ts). A
+     mechanism standing alone has neither changing, so it keeps its compiled
+     constants and skips the walk. */
   const branchBySolidId = new Map(branches.map((br) => [br.mech.solid.id, br]));
-  const angleOffsetFor = (mech: Mechanism): number => {
-    let total = 0;
-    let cur: Mechanism | undefined = mech;
-    const seen = new Set<string>([mech.solid.id]);
-    while (cur?.parentAngleSource) {
-      const parent = branchBySolidId.get(cur.parentAngleSource);
-      if (!parent || seen.has(parent.mech.solid.id)) break; // guards a cycle that somehow slipped past compile()
-      seen.add(parent.mech.solid.id);
-      if (!parent.mech.linearDisplay) total += parent.theta;
-      cur = parent.mech;
+  const thetaOf = (m: Mechanism) => branchBySolidId.get(m.solid.id)!.theta;
+  const rotorInertia = (m: Mechanism) =>
+    m.motorBlock.count * m.motor.spec.rotorInertia * m.ratio * m.ratio;
+  const refreshLoads = () => {
+    for (const br of branches) {
+      const { mech } = br;
+      if (!br.inChain) { br.gravNow = mech.gravityTorque(br.theta); continue; }
+      const load = chainLoad(mech, thetaOf);
+      br.gravNow = load.gravity;
+      br.bodyInertiaNow = load.inertia;
+      br.jEff = load.inertia + rotorInertia(mech);
     }
-    return total;
   };
 
   // dt is chosen against the STIFFEST mechanism -- the one with the shortest
@@ -387,6 +402,7 @@ export function createRun(sys: System, opts: RunOptions): Run {
   function stepOnce() {
     if (i >= capacity) grow();
     const t = i * dt;
+    refreshLoads();
 
     while (scheduleCursor < schedule.length && schedule[scheduleCursor].time <= t) {
       Object.assign(activeTargets, schedule[scheduleCursor].targets);
@@ -464,7 +480,7 @@ export function createRun(sys: System, opts: RunOptions): Run {
         lqrVelErr = lqr.targetVel - velMeas;
 
         if (lqr.gravityFeedforward) {
-          const tauGrav = mech.gravityTorque(br.theta + angleOffsetFor(mech));
+          const tauGrav = br.gravNow;
           const holdCurrent = tauGrav / (br.n * br.Kt * br.G * br.eta);
           lqrFF = (holdCurrent * br.R) / vOc;
         }
@@ -526,7 +542,7 @@ export function createRun(sys: System, opts: RunOptions): Run {
 
       const tauMotor = br.Kt * iTotal;
       const appliedVoltage = o.D * busVoltage;
-      const tauGrav = mech.gravityTorque(br.theta + angleOffsetFor(mech));
+      const tauGrav = br.gravNow;
 
       // Efficiency always opposes motion: eats motor torque while driving,
       // resists the gravity term while the load is overhauling the motor.
@@ -534,7 +550,8 @@ export function createRun(sys: System, opts: RunOptions): Run {
       const tauDrive = driving ? tauMotor * br.G * br.eta : tauMotor * br.G;
       const tauGravEff = driving ? tauGrav : tauGrav * br.eta;
 
-      let tauNet = tauDrive - tauGravEff;
+      let tauNet = tauDrive - tauGravEff + br.reaction;
+      br.reaction = 0;
 
       // Coulomb friction with a stiction band, so the mechanism can hold
       // still instead of chattering across zero.
@@ -547,6 +564,23 @@ export function createRun(sys: System, opts: RunOptions): Run {
       }
 
       const alpha = tauNet / br.jEff;
+
+      /* Newton's third law across the joint. Whatever torque accelerates this
+         body is pushed back on the body carrying it: snap a wrist up and the
+         arm kicks down. Only the part that accelerates the body counts -- the
+         weight it holds is already in the parent's gravity load. It lands on
+         the parent's next step; at a millisecond or less the lag is far below
+         anything a mechanism can respond to.
+
+         A pivot reacts on a pivot as a torque, and a slide on a slide as a
+         force along their shared axis. A pivot on a slide (or the reverse)
+         transmits a couple or an axial force that the other joint cannot
+         feel, so those pairings exchange nothing here. */
+      const parent = mech.parentMech ? branchBySolidId.get(mech.parentMech.solid.id) : undefined;
+      if (parent && mech.linearDisplay === parent.mech.linearDisplay) {
+        const scale = mech.linearDisplay ? parent.mech.linearPerRad! / mech.linearPerRad! : 1;
+        parent.reaction -= br.bodyInertiaNow * alpha * scale;
+      }
 
       // ---- record ------------------------------------------------------------
       data[`${mech.motorBlock.id}.current`][i] = iTotal;
@@ -568,6 +602,13 @@ export function createRun(sys: System, opts: RunOptions): Run {
       data[`${mech.solid.id}.velocity`][i] = br.omega * br.velScale;
       data[`${mech.solid.id}.acceleration`][i] = alpha * br.velScale;
       data[`${mech.solid.id}.gravityTorque`][i] = tauGrav;
+
+      // Per-stage extension of a multi-stage elevator, in its display unit.
+      if (br.stageKeys.length > 1) {
+        const ext = stageExtensions(mech.solid, br.theta * mech.linearPerRad!);
+        const unitScale = br.posScale / mech.linearPerRad!;
+        for (let k = 0; k < br.stageKeys.length; k++) data[br.stageKeys[k]][i] = ext[k] * unitScale;
+      }
 
       /* A passive stage is carried rigidly by its parent: same travel, same
          speed. Real cascade rigging multiplies an upper stage's motion (stage
@@ -643,6 +684,17 @@ export function createRun(sys: System, opts: RunOptions): Run {
       // ---- integrate (semi-implicit: omega first, then theta) ----------------
       br.omega += alpha * dt;
       br.theta += br.omega * dt;
+
+      /* Hard stops are perfectly inelastic: the mechanism arrives, stays, and
+         keeps none of its speed. Velocity into the stop is cleared; velocity
+         away from it is left alone so the mechanism can drive off again. */
+      if (mech.thetaMax !== null && br.theta >= mech.thetaMax) {
+        br.theta = mech.thetaMax;
+        if (br.omega > 0) br.omega = 0;
+      } else if (mech.thetaMin !== null && br.theta <= mech.thetaMin) {
+        br.theta = mech.thetaMin;
+        if (br.omega < 0) br.omega = 0;
+      }
     }
 
     time[i] = t;
@@ -688,6 +740,7 @@ export function createRun(sys: System, opts: RunOptions): Run {
       parentSolidId: mech.mountedOn,
       parentOwnerSolidId: mech.mountedOnOwner ?? mech.mountedOn,
       passiveChildIds: mech.passiveChildren.map((sb) => sb.id),
+      stageKeys: br.stageKeys,
     };
   });
 

@@ -1,8 +1,31 @@
-import { Block } from './sim/blocks';
+import { Block, stageCount } from './sim/blocks';
 import { MOTORS } from './sim/motors';
 import { inertia } from './sim/compile';
 import { UNITS_BY_DIMENSION, DEFAULT_UNIT, conversionFactor } from './sim/units';
 import { KIND_ACCENT } from './canvas/nodes';
+
+/** A number that may be left blank, meaning "not set". */
+function OptNum({
+  label, value, onChange, step = 1, hint, placeholder,
+}: {
+  label: string; value: number | undefined; onChange: (v: number | undefined) => void;
+  step?: number; hint?: string; placeholder?: string;
+}) {
+  return (
+    <div className="field">
+      <label>{label}</label>
+      <input
+        type="number" value={value ?? ''} step={step} placeholder={placeholder}
+        onChange={(e) => {
+          if (e.target.value === '') { onChange(undefined); return; }
+          const v = parseFloat(e.target.value);
+          if (!Number.isNaN(v)) onChange(v);
+        }}
+      />
+      {hint && <div className="hint">{hint}</div>}
+    </div>
+  );
+}
 
 function Num({
   label, value, onChange, step = 1, min, hint,
@@ -177,8 +200,39 @@ export function Inspector({
                   : 'Nothing for the motor to hold against.'}
             </div>
           </div>
-          <Num label="Mass (kg)" value={block.mass} step={0.1} min={0.01}
+          <Num label={block.gravityMode === 'constant' && stageCount(block) > 1 ? 'Carriage mass (kg)' : 'Mass (kg)'}
+            value={block.mass} step={0.1} min={0.01}
             onChange={(v) => set('mass', v)} />
+          {block.gravityMode === 'constant' && (
+            <>
+              <Num label="Moving stages" value={stageCount(block)} step={1} min={1}
+                onChange={(v) => set('stages', Math.max(1, Math.min(8, Math.round(v))))}
+                hint="Counts the carriage. 1 is a single-stage elevator" />
+              {stageCount(block) > 1 && (
+                <>
+                  <div className="field">
+                    <label>Rigging</label>
+                    <select value={block.rigging ?? 'cascade'}
+                      onChange={(e) => set('rigging', e.target.value)}>
+                      <option value="cascade">Cascade</option>
+                      <option value="continuous">Continuous</option>
+                    </select>
+                    <div className="hint">
+                      {(block.rigging ?? 'cascade') === 'cascade'
+                        ? `Every stage extends at once. The carriage travels ${stageCount(block)}× the cable and the motor carries ${stageCount(block)}× its weight`
+                        : 'One cable run. The carriage travels the cable 1:1 and the stages lift in turn, carriage first'}
+                    </div>
+                  </div>
+                  <Num label="Mass of each lower stage (kg)" value={block.stageMass ?? 0} step={0.1} min={0}
+                    onChange={(v) => set('stageMass', v)} />
+                  <OptNum label="Travel per stage (m)" value={block.stageTravel} step={0.05}
+                    placeholder="Not set"
+                    onChange={(v) => set('stageTravel', v)}
+                    hint={`Sets the hard stops at 0 and ${stageCount(block)}× this${(block.rigging ?? 'cascade') === 'continuous' ? ', and when each stage is picked up' : ''}`} />
+                </>
+              )}
+            </>
+          )}
           {block.gravityMode !== 'constant' && (
             <Num label="Inertia (kg·m²)" value={block.inertia ?? 0.01} step={0.001} min={0}
               onChange={(v) => set('inertia', v)}
@@ -195,6 +249,21 @@ export function Inspector({
           )}
           <Num label="Friction (N·m)" value={block.friction} step={0.1} min={0}
             onChange={(v) => set('friction', v)} hint="Coulomb friction at the output shaft" />
+          {block.gravityMode !== 'none' && (
+            <>
+              <div className="field row2" style={{ marginBottom: 0 }}>
+                <OptNum label="Lower stop" value={block.minPosition} placeholder="None"
+                  step={block.gravityMode === 'constant' ? 0.05 : 5}
+                  onChange={(v) => set('minPosition', v)} />
+                <OptNum label="Upper stop" value={block.maxPosition} placeholder="None"
+                  step={block.gravityMode === 'constant' ? 0.05 : 5}
+                  onChange={(v) => set('maxPosition', v)} />
+              </div>
+              <div className="hint" style={{ marginTop: -8, marginBottom: 12 }}>
+                Hard stops, in the position unit. The mechanism cannot pass them
+              </div>
+            </>
+          )}
 
           {(() => {
             const linear = block.gravityMode === 'constant';
