@@ -1,16 +1,21 @@
 /* ============================================================
-   Anodized — an instrument panel for FRC mechanism design.
+   Anodized — a test bench for FRC mechanism design.
 
-   Palette is functional, not decorative: each of the four port
-   types owns a hue, and that hue follows the type everywhere —
-   handle, edge, node accent, plot trace. Learn the colour once
-   and it means the same thing on the canvas and on the chart.
+   Chrome is neutral graphite with one accent (amber). Colour is
+   reserved for meaning: each port type owns a hue, and that hue
+   follows the type everywhere — handle, wire, block accent, plot
+   trace. Learn it once on the canvas and it reads the same on the
+   chart.
+
+   Spacing sits on a 4px grid. Radii: 6 controls, 8 cards and
+   blocks, 10 floating panels.
    ============================================================ */
 
-@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@400;500;600&family=IBM+Plex+Sans:wght@400;450;500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap');
 
 :root {
-  /* Graphite panel — warm-cool neutral, deliberately not near-black */
+  color-scheme: dark;
+
   --panel-0: #1c2023;
   --panel-1: #23282c;
   --panel-2: #2b3136;
@@ -20,31 +25,32 @@
 
   --ink: #e6eaec;
   --ink-2: #a3adb4;
-  --ink-3: #6f7a82;
+  --ink-3: #7f8a92;
 
-  /* Port types — the palette IS the type system.
-     Control is the fifth and newest: it carries a command, not power and not a
-     measurement, and it is the only one that can close a loop. */
+  /* Port types — the palette is the type system. */
   --rotational: #e8a33d;
   --linear: #4fc3d9;
   --electrical: #e0604a;
   --signal: #a88be0;
   --control: #e06ba8;
-  /* Programming layer. Green reads as "reads the world" and sits apart from
-     the warm/cool physical palette; teal reads as "decision" and is close
-     enough to green to group the two as one layer, far enough to tell a
-     sensor's attachment port from the boolean it produces. */
   --sense: #5fbf8f;
   --boolean: #43b7c4;
 
-  --danger: #e0604a;
+  --accent: #e8a33d;
+  --accent-hover: #f0b359;
+  --on-accent: #1c1408;
+  --danger: #e5675a;
   --ok: #6fbf73;
 
   --sans: 'IBM Plex Sans', system-ui, sans-serif;
-  --cond: 'IBM Plex Sans Condensed', 'IBM Plex Sans', sans-serif;
+  /* Kept as an alias: components still reference it. */
+  --cond: var(--sans);
   --mono: 'IBM Plex Mono', ui-monospace, monospace;
 
-  --r: 3px;
+  --r: 6px;
+  --r-card: 8px;
+  --r-panel: 10px;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 * { box-sizing: border-box; }
@@ -56,167 +62,236 @@ body {
   color: var(--ink);
   font-family: var(--sans);
   font-size: 13px;
+  line-height: 20px;
   -webkit-font-smoothing: antialiased;
 }
 
+button, input, select { font: inherit; color: inherit; }
+
 /* Every number in this app is monospaced. You compare digits here. */
 .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Form controls share one look wherever they appear. */
+input[type='text'], input[type='number'], input:not([type]), select {
+  height: 32px; padding: 0 8px;
+  background: var(--panel-0); color: var(--ink);
+  border: 1px solid var(--line); border-radius: var(--r);
+  font-family: var(--mono); font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  transition: border-color 140ms var(--ease);
+}
+input[type='text']:hover, input[type='number']:hover, select:hover { border-color: var(--line-bright); }
+input[type='text']:focus, input[type='number']:focus, select:focus {
+  outline: none; border-color: var(--accent);
+}
+select { font-family: var(--sans); cursor: pointer; padding-right: 4px; }
+input[type='range'] { accent-color: var(--accent); }
+input[type='checkbox'] { accent-color: var(--accent); }
 
 /* ---------- shell ---------- */
 
 .shell { display: flex; flex-direction: column; height: 100%; }
 
 .topbar {
-  display: flex; align-items: center; gap: 20px;
-  padding: 0 16px; height: 52px; flex: 0 0 52px;
+  display: flex; align-items: center; gap: 12px;
+  padding: 0 12px 0 16px; height: 48px; flex: 0 0 48px;
   background: var(--panel-1);
   border-bottom: 1px solid var(--line);
 }
+.topbar-group { display: flex; align-items: center; gap: 8px; }
 
 .wordmark {
-  font-family: var(--cond);
-  font-weight: 600; font-size: 15px; letter-spacing: 0.14em;
-  text-transform: uppercase; color: var(--ink);
+  font-weight: 600; font-size: 16px; line-height: 1;
+  color: var(--ink);
 }
-.wordmark span { color: var(--rotational); }
+.wordmark span { color: var(--accent); }
 
 .design-name {
-  font-family: var(--sans); font-size: 13px; font-weight: 500;
+  font-family: var(--sans) !important; font-size: 13px !important; font-weight: 500;
   color: var(--ink);
-  background: transparent;
-  border: 1px solid transparent;
+  background: transparent !important;
+  border: 1px solid transparent !important;
   border-radius: var(--r);
-  padding: 5px 8px;
-  width: 180px; flex: 0 0 auto;
+  height: 32px; padding: 0 8px;
+  width: 168px; flex: 0 1 auto; min-width: 80px;
 }
-.design-name:hover { border-color: var(--line); }
+.design-name:hover { border-color: var(--line) !important; }
 .design-name:focus {
-  outline: none; background: var(--panel-0);
-  border-color: var(--rotational);
+  outline: none; background: var(--panel-0) !important;
+  border-color: var(--accent) !important;
 }
 .design-name::placeholder { color: var(--ink-3); font-weight: 400; }
-
-/* The compiled chain, shown as the flat numbers the solver actually uses.
-   This strip is the conceptual centre of the tool: however many blocks you
-   drag out, they collapse to these. */
-.chainstrip {
-  display: flex; align-items: center; gap: 14px;
-  font-family: var(--mono); font-size: 11.5px;
-  color: var(--ink-2);
-  padding: 5px 12px;
-  background: var(--panel-0);
-  border: 1px solid var(--line);
-  border-radius: var(--r);
-  min-height: 28px;
-}
-.chainstrip b { color: var(--ink); font-weight: 500; }
-.chainstrip .sep { color: var(--line-bright); }
-.chainstrip.err { color: var(--danger); border-color: #5c2f28; background: #2a1e1c; }
 
 .spacer { flex: 1; }
 
 .btn {
-  font-family: var(--cond); font-size: 12.5px; font-weight: 600;
-  letter-spacing: 0.08em; text-transform: uppercase;
-  padding: 8px 18px; border-radius: var(--r); cursor: pointer;
-  background: var(--panel-3); color: var(--ink);
-  border: 1px solid var(--line-bright);
-  transition: background 120ms, border-color 120ms;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  height: 32px; padding: 0 12px;
+  font-size: 13px; font-weight: 500; white-space: nowrap;
+  border-radius: var(--r); cursor: pointer;
+  background: var(--panel-2); color: var(--ink);
+  border: 1px solid var(--line);
+  transition: background-color 140ms var(--ease), border-color 140ms var(--ease);
 }
-.btn:hover { background: var(--line); }
-.btn:focus-visible { outline: 2px solid var(--rotational); outline-offset: 2px; }
-.btn.primary { background: var(--rotational); color: #1c1408; border-color: var(--rotational); }
-.btn.primary:hover { background: #f2b155; }
+.btn:hover { background: var(--panel-3); border-color: var(--line-bright); }
+.btn:active { transform: scale(0.98); }
+.btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.btn.quiet { background: transparent; border-color: transparent; color: var(--ink-2); }
+.btn.quiet:hover { background: var(--panel-2); color: var(--ink); }
 .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.btn .caret { color: var(--ink-3); font-size: 10px; }
 
-/* ---------- three-column body ---------- */
+/* ---------- menus ---------- */
+
+.menu { position: relative; }
+.menu-pop {
+  position: absolute; top: calc(100% + 4px); right: 0; z-index: 40;
+  min-width: 232px; padding: 4px;
+  background: var(--panel-1);
+  border: 1px solid var(--line-bright); border-radius: var(--r-panel);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  animation: menu-in 160ms var(--ease);
+}
+.menu-pop.wide { width: 288px; padding: 12px; }
+@keyframes menu-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+.menu-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  width: 100%; height: 32px; padding: 0 8px;
+  background: transparent; border: none; border-radius: var(--r);
+  color: var(--ink); font-size: 13px; text-align: left; cursor: pointer;
+}
+.menu-item:hover { background: var(--panel-3); }
+.menu-item .meta { color: var(--ink-3); font-size: 12px; }
+.menu-label {
+  padding: 8px 8px 4px; font-size: 12px; color: var(--ink-3);
+}
+.menu-sep { height: 1px; margin: 4px 0; background: var(--line); }
+
+/* ---------- body ---------- */
 
 .body { display: flex; flex: 1; min-height: 0; }
 
 .rail {
-  width: 168px; flex: 0 0 168px;
+  width: 208px; flex: 0 0 208px;
   background: var(--panel-1);
   border-right: 1px solid var(--line);
-  padding: 14px 12px; overflow-y: auto;
-}
-.rail-r {
-  width: 268px; flex: 0 0 268px;
-  border-right: none; border-left: 1px solid var(--line);
+  padding: 12px 8px 16px; overflow-y: auto;
 }
 
+/* Section label: closer to its own items than to the group above. */
 .railhead {
-  font-family: var(--cond); font-size: 10.5px; font-weight: 600;
-  letter-spacing: 0.16em; text-transform: uppercase;
-  color: var(--ink-3); margin: 0 0 10px;
+  font-size: 12px; font-weight: 400; line-height: 16px;
+  color: var(--ink-3); margin: 0 0 8px;
 }
-.railhead + .railhead { margin-top: 22px; }
+.rail .railhead { margin: 20px 8px 4px; }
+.rail .railhead:first-of-type { margin-top: 12px; }
 
 .palette-item {
-  display: flex; align-items: center; gap: 9px;
-  width: 100%; text-align: left;
-  padding: 9px 10px; margin-bottom: 6px;
-  background: var(--panel-2); color: var(--ink);
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--acc, var(--line-bright));
-  border-radius: var(--r);
-  font-family: var(--cond); font-size: 12.5px; font-weight: 500;
-  letter-spacing: 0.03em; cursor: pointer;
+  display: flex; align-items: center; gap: 10px;
+  width: 100%; height: 32px; padding: 0 8px; margin-bottom: 2px;
+  background: transparent; color: var(--ink);
+  border: none; border-radius: var(--r);
+  font-size: 13px; text-align: left; cursor: pointer;
+  transition: background-color 140ms var(--ease);
 }
-.palette-item:hover { background: var(--panel-3); border-color: var(--line-bright); }
-.palette-item:focus-visible { outline: 2px solid var(--rotational); outline-offset: 1px; }
+.palette-item:hover { background: var(--panel-3); }
+.palette-item .meta { margin-left: auto; color: var(--ink-3); font-size: 12px; }
+
+/* The port glyph: the shape and hue of the block's main port. One box width
+   so every label starts on the same line. */
+.glyph-box { flex: 0 0 16px; width: 16px; height: 16px; display: grid; place-items: center; }
+.glyph { width: 10px; height: 10px; background: var(--h, var(--ink-3)); }
+.glyph.circle { border-radius: 50%; }
+.glyph.square { border-radius: 1px; }
+.glyph.triangle { clip-path: polygon(0% 0%, 100% 50%, 0% 100%); }
+.glyph.hexagon { width: 12px; clip-path: polygon(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%); }
+.glyph.bar { width: 5px; height: 14px; border-radius: 1px; }
+.glyph.bigsquare { width: 12px; height: 12px; border-radius: 2px; }
+.glyph.pentagon { width: 12px; height: 11px; clip-path: polygon(50% 0%, 100% 38%, 82% 100%, 18% 100%, 0% 38%); }
+.glyph.diamond { width: 11px; height: 11px; clip-path: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%); }
+.glyph.frame { background: transparent; border: 1px dashed var(--ink-3); border-radius: 2px; width: 12px; height: 10px; }
+
+.layer-switch {
+  display: flex; gap: 2px; padding: 2px;
+  background: var(--panel-0); border-radius: var(--r);
+}
+.layer-switch button {
+  flex: 1; height: 28px; padding: 0 8px;
+  font-size: 12px; font-weight: 500;
+  background: transparent; color: var(--ink-3);
+  border: none; border-radius: 4px; cursor: pointer;
+  transition: background-color 140ms var(--ease), color 140ms var(--ease);
+}
+.layer-switch button:hover { color: var(--ink-2); }
+.layer-switch button.on { background: var(--panel-3); color: var(--ink); }
 
 .canvas-wrap { flex: 1; min-width: 0; position: relative; background: var(--panel-0); }
 
+/* The inspector floats over the canvas so selecting a block never resizes it. */
+.inspector {
+  position: absolute; top: 12px; right: 12px; z-index: 6;
+  width: 296px; max-height: calc(100% - 24px);
+  display: flex; flex-direction: column;
+  background: var(--panel-1);
+  border: 1px solid var(--line-bright); border-radius: var(--r-panel);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+}
+.inspector-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 8px 8px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.inspector-title { font-size: 13px; font-weight: 500; }
+.inspector-title::first-letter { text-transform: uppercase; }
+.inspector-body { padding: 16px; overflow-y: auto; }
+
 .edge-del {
-  position: absolute;
-  pointer-events: all;
-  width: 18px; height: 18px;
-  border-radius: 50%;
+  position: absolute; pointer-events: all;
+  width: 20px; height: 20px; border-radius: 50%;
   border: 1px solid var(--line-bright);
-  background: var(--panel-2);
-  color: var(--ink-2);
+  background: var(--panel-2); color: var(--ink-2);
   font-family: var(--mono); font-size: 12px; line-height: 1;
   cursor: pointer;
   display: flex; align-items: center; justify-content: center;
 }
 .edge-del:hover { background: var(--danger); border-color: var(--danger); color: var(--panel-0); }
 
-/* ---------- nodes ---------- */
+/* ---------- blocks ---------- */
 
 .node {
   width: 172px;
   background: var(--panel-2);
   border: 1px solid var(--line);
   border-top: 2px solid var(--acc);
-  border-radius: var(--r);
+  border-radius: var(--r-card);
   font-family: var(--sans);
-  box-shadow: 0 1px 0 rgba(0,0,0,0.4);
 }
-.node.sel { border-color: var(--acc); }
-.node.err {
-  border-color: var(--danger);
-  box-shadow: 0 0 0 1px var(--danger), 0 2px 10px rgba(224,96,74,0.25);
-}
+.node.sel { border-color: var(--acc); background: var(--panel-3); }
+.node.err { border-color: var(--danger); outline: 1px solid var(--danger); }
 .node.err .node-kind { color: var(--danger); }
 
 .node-head {
   display: flex; align-items: baseline; justify-content: space-between;
-  padding: 7px 10px 5px;
+  padding: 8px 12px 4px;
 }
-.node-kind {
-  font-family: var(--cond); font-size: 11px; font-weight: 600;
-  letter-spacing: 0.13em; text-transform: uppercase; color: var(--acc);
-}
-.node-id { font-family: var(--mono); font-size: 10px; color: var(--ink-3); }
+.node-kind { font-size: 12px; font-weight: 500; line-height: 16px; color: var(--acc); }
+.node-kind::first-letter { text-transform: uppercase; }
+.node-id { font-family: var(--mono); font-size: 11px; color: var(--ink-3); }
 
-.node-body { padding: 0 10px 9px; }
+.node-body { padding: 0 12px 12px; }
 .node-title {
   font-size: 13px; font-weight: 500; color: var(--ink);
-  margin-bottom: 3px; line-height: 1.25;
+  margin-bottom: 4px; line-height: 16px;
 }
 .node-sub {
-  font-family: var(--mono); font-size: 10.5px; color: var(--ink-2);
-  line-height: 1.5;
+  font-family: var(--mono); font-size: 11px; color: var(--ink-2);
+  line-height: 16px;
 }
 
 /* ---------- shaped handles: shape encodes type ---------- */
@@ -235,15 +310,13 @@ body {
 }
 .react-flow__handle.xy-handle.bar {
   border: none; background: var(--h);
-  width: 26px; height: 8px; border-radius: 2px;
+  width: 8px; height: 22px; border-radius: 2px;
 }
 .react-flow__handle.xy-handle.hexagon {
   border: none; background: var(--h);
   clip-path: polygon(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%);
   width: 15px; height: 13px;
 }
-/* Pentagon: attaches to a solid. Diamond: carries a boolean. Shape answers
-   "what does this connect to" regardless of which block owns the port. */
 .react-flow__handle.xy-handle.pentagon {
   border: none; background: var(--h);
   clip-path: polygon(50% 0%, 100% 38%, 82% 100%, 18% 100%, 0% 38%);
@@ -254,50 +327,44 @@ body {
   clip-path: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%);
   width: 14px; height: 14px;
 }
-.react-flow__handle.xy-handle.compatible { box-shadow: 0 0 0 4px color-mix(in srgb, var(--h) 35%, transparent); }
+/* While a wire is being dragged, ports it can land on get a ring. */
+.react-flow__handle.xy-handle.compatible { outline: 3px solid color-mix(in srgb, var(--h) 40%, transparent); }
 .react-flow__handle.xy-handle.dimmed { opacity: 0.22; }
 .react-flow__handle.xy-handle.mount {
-  width: 20px; height: 20px;
-  border-radius: 2px;
+  width: 16px; height: 16px;
+  border-radius: 3px;
   border: 1.5px solid var(--panel-0);
 }
 
+/* Port names stay out of the way until the block is hovered or selected. */
 .handle-tag {
-  position: absolute; font-family: var(--cond); font-size: 9.5px;
-  font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase;
-  color: var(--ink-3); pointer-events: none;
+  position: absolute; font-size: 11px; line-height: 12px;
+  color: var(--ink-2); pointer-events: none; white-space: nowrap;
+  opacity: 0; transition: opacity 140ms var(--ease);
 }
+.node:hover .handle-tag, .node.sel .handle-tag,
+.mech-group-tab:hover .handle-tag, .mech-group.sel .handle-tag { opacity: 1; }
+/* State names and plotter axes are the only way to tell their ports apart. */
+.handle-tag.state-tag, .handle-tag.always { opacity: 1; }
+.state-tag { color: var(--boolean); padding-right: 4px; }
 
-/* ---------- inspector ---------- */
+/* ---------- fields ---------- */
 
-.field { margin-bottom: 11px; }
+.field { margin-bottom: 12px; }
 .field label {
-  display: block; font-family: var(--cond); font-size: 10.5px;
-  font-weight: 500; letter-spacing: 0.1em; text-transform: uppercase;
-  color: var(--ink-3); margin-bottom: 4px;
+  display: block; font-size: 12px; line-height: 16px;
+  color: var(--ink-2); margin-bottom: 4px;
 }
-.field .hint {
-  font-size: 11px; color: var(--ink-3); margin-top: 3px;
-  font-family: var(--sans); letter-spacing: 0;
-  text-transform: none; font-weight: 400;
+.field .hint, .hint {
+  font-size: 12px; line-height: 16px; color: var(--ink-3); margin-top: 4px;
 }
-.field input, .field select {
-  width: 100%; padding: 6px 8px;
-  background: var(--panel-0); color: var(--ink);
-  border: 1px solid var(--line); border-radius: var(--r);
-  font-family: var(--mono); font-size: 12px;
-}
-.field input:focus, .field select:focus {
-  outline: none; border-color: var(--acc, var(--rotational));
-}
+.field input[type='text'], .field input[type='number'], .field input:not([type]), .field select { width: 100%; }
+.field input:focus, .field select:focus { border-color: var(--acc, var(--accent)); }
 .field.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 
-.empty {
-  color: var(--ink-3); font-size: 12px; line-height: 1.6;
-  padding: 4px 0;
-}
+.empty { color: var(--ink-3); font-size: 13px; line-height: 20px; padding: 4px 0; }
 
-/* ---------- results ---------- */
+/* ---------- results dock and status bar ---------- */
 
 .results {
   flex: 0 0 auto; background: var(--panel-1);
@@ -306,48 +373,71 @@ body {
 }
 .results-head {
   display: flex; align-items: center; gap: 16px;
-  padding: 8px 16px; border-bottom: 1px solid var(--line);
+  min-height: 40px; padding: 4px 8px 4px 16px;
+  overflow-x: auto;
 }
-.stat { font-family: var(--mono); font-size: 11.5px; color: var(--ink-2); }
+.results.open .results-head { border-bottom: 1px solid var(--line); }
+.results-title { font-size: 13px; font-weight: 500; white-space: nowrap; }
+
+.stat { font-family: var(--mono); font-size: 12px; color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .stat b { color: var(--ink); font-weight: 500; }
 .stat.warn b { color: var(--danger); }
 .stat.good b { color: var(--ok); }
 
 .mechstat {
   display: flex; align-items: center; gap: 12px;
-  padding: 3px 10px; margin-right: 6px;
+  height: 28px; padding: 0 12px;
   background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r);
 }
 .mechstat-name {
-  font-family: var(--mono); font-size: 10.5px; color: var(--ink-2);
-  padding-right: 4px; border-right: 1px solid var(--line);
+  font-family: var(--mono); font-size: 12px; color: var(--ink);
+  padding-right: 12px; border-right: 1px solid var(--line);
 }
 
 .results-body { display: flex; min-height: 0; }
-.chartbox { flex: 1; min-width: 0; padding: 10px 12px 12px; }
+.chartbox { flex: 1; min-width: 0; padding: 12px 12px 12px 16px; }
 .legend {
-  width: 210px; flex: 0 0 210px; padding: 10px 12px;
-  border-left: 1px solid var(--line); overflow-y: auto; max-height: 268px;
+  width: 232px; flex: 0 0 232px; padding: 12px;
+  border-left: 1px solid var(--line); overflow-y: auto; max-height: 240px;
 }
 .legend-item {
-  display: flex; align-items: center; gap: 7px;
-  font-family: var(--mono); font-size: 11px; color: var(--ink-2);
-  padding: 3px 0;
+  display: flex; align-items: center; gap: 8px;
+  font-family: var(--mono); font-size: 12px; color: var(--ink-2);
+  padding: 4px 0;
 }
-.swatch { width: 11px; height: 3px; flex: 0 0 11px; border-radius: 1px; }
-.legend-item .axis {
-  margin-left: auto; font-size: 9.5px; color: var(--ink-3);
-  border: 1px solid var(--line); border-radius: 2px; padding: 0 3px;
-}
+.swatch { width: 12px; height: 3px; flex: 0 0 12px; border-radius: 1px; }
 
-.channel-row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
-.channel-row select { flex: 1; }
+.channel-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.channel-row select { flex: 1; min-width: 0; }
 .iconbtn {
-  background: var(--panel-2); color: var(--ink-3);
-  border: 1px solid var(--line); border-radius: var(--r);
-  width: 24px; height: 26px; cursor: pointer; font-family: var(--mono);
+  flex: 0 0 auto;
+  display: inline-grid; place-items: center;
+  width: 28px; height: 28px; padding: 0;
+  background: transparent; color: var(--ink-3);
+  border: 1px solid transparent; border-radius: var(--r);
+  cursor: pointer; font-family: var(--mono); font-size: 14px; line-height: 1;
+  transition: background-color 140ms var(--ease), color 140ms var(--ease);
 }
-.iconbtn:hover { color: var(--ink); border-color: var(--line-bright); }
+.iconbtn:hover { color: var(--ink); background: var(--panel-3); }
+
+.statusbar {
+  display: flex; align-items: center; gap: 16px;
+  min-height: 28px; padding: 4px 16px;
+  background: var(--panel-0);
+  border-top: 1px solid var(--line);
+}
+.statusbar .status {
+  display: flex; align-items: baseline; gap: 8px; min-width: 0;
+  font-size: 12px; line-height: 16px; color: var(--ink-2);
+}
+.status-dot {
+  flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--ink-3); align-self: center;
+}
+.status.ok .status-dot { background: var(--ok); }
+.status.err .status-dot { background: var(--danger); }
+.status.err { color: var(--danger); }
+.statusbar .sep { color: var(--line-bright); }
 
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
@@ -355,25 +445,26 @@ body {
 
 /* ---------- mechanism boxes ---------- */
 
+/* React Flow gives group nodes a pale fill and border of its own. */
+.react-flow__node-group { background: transparent; border: none; padding: 0; box-shadow: none; }
+.react-flow__node-group.selected { box-shadow: none; }
+
 .mech-group {
   width: 100%; height: 100%;
   border: 1px dashed var(--line-bright);
-  border-radius: 6px;
-  background: rgba(120, 134, 145, 0.055);
+  border-radius: var(--r-panel);
+  background: rgba(255, 255, 255, 0.02);
   position: relative;
 }
-.mech-group.sel { border-color: var(--ink-3); border-style: solid; }
-.mech-group.err {
-  border-color: var(--danger); border-style: solid;
-  background: rgba(224, 96, 74, 0.07);
-}
+.mech-group.sel { border-color: var(--ink-2); border-style: solid; }
+.mech-group.err { border-color: var(--danger); border-style: solid; }
 .mech-group-tab {
-  position: absolute; top: -11px; left: 12px;
+  position: absolute; top: -12px; left: 12px;
   display: flex; align-items: baseline; gap: 8px;
-  padding: 2px 9px;
+  height: 24px; padding: 0 8px; line-height: 22px;
   background: var(--panel-0);
-  border: 1px solid var(--line);
-  border-radius: 3px;
+  border: 1px solid var(--line-bright);
+  border-radius: var(--r);
 }
 .mech-group.err .mech-group-tab { border-color: var(--danger); }
 /* Holds the box's single hex port inside the title tab. Relative positioning
@@ -381,13 +472,10 @@ body {
    placed against the box edge, where a resize would drag it around. */
 .group-port {
   position: relative; display: inline-flex; align-items: center;
-  align-self: center; margin-left: 3px;
+  align-self: center; margin-left: 4px;
 }
 .mech-group-tab .react-flow__handle.xy-handle { pointer-events: all; }
-.mech-group-label {
-  font-family: var(--cond); font-size: 11px; font-weight: 600;
-  letter-spacing: 0.13em; text-transform: uppercase; color: var(--ink-2);
-}
+.mech-group-label { font-size: 12px; font-weight: 500; color: var(--ink); }
 .mech-group.err .mech-group-label { color: var(--danger); }
 
 .group-resize-line { border-color: var(--ink-3) !important; }
@@ -397,152 +485,158 @@ body {
   width: 8px !important; height: 8px !important; border-radius: 2px !important;
 }
 
-/* ---------- tabs, graphs view, load errors ---------- */
+/* React Flow's own zoom controls, in the app's surface colours. */
+.react-flow__controls { box-shadow: none; border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; }
+.react-flow__controls-button {
+  background: var(--panel-1); border-bottom: 1px solid var(--line);
+  fill: var(--ink-2); color: var(--ink-2); width: 28px; height: 28px;
+}
+.react-flow__controls-button:hover { background: var(--panel-3); }
+.react-flow__controls-button svg { fill: currentColor; }
+
+/* ---------- tabs ---------- */
 
 .tabs { display: flex; gap: 2px; background: var(--panel-0); padding: 2px; border-radius: var(--r); }
 .tab {
-  font-family: var(--cond); font-size: 11.5px; font-weight: 600;
-  letter-spacing: 0.08em; text-transform: uppercase;
-  padding: 6px 13px; border: none; border-radius: 2px; cursor: pointer;
+  height: 28px; padding: 0 12px;
+  font-size: 13px; font-weight: 500; white-space: nowrap;
+  border: none; border-radius: 4px; cursor: pointer;
   background: transparent; color: var(--ink-3);
+  transition: background-color 140ms var(--ease), color 140ms var(--ease);
 }
 .tab:hover { color: var(--ink-2); }
 .tab.on { background: var(--panel-3); color: var(--ink); }
+.tab .count { margin-left: 6px; font-family: var(--mono); font-size: 11px; color: var(--ink-3); }
+
+/* ---------- notices ---------- */
 
 .loadbar {
-  display: flex; align-items: center; gap: 12px;
-  padding: 8px 16px; background: #2a1e1c;
-  border-bottom: 1px solid #5c2f28; color: var(--danger);
-  font-size: 12px;
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 8px 8px 8px 16px;
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--line);
+  border-left: 2px solid var(--danger);
+  color: var(--ink); font-size: 13px;
 }
 .loadbar .iconbtn { margin-left: auto; }
-/* Same bar, success colouring -- an export that worked should not be styled
-   like an error, but it is the same shape of transient notice. */
-.target-select {
-  font-size: 11px; padding: 4px 6px; max-width: 150px;
-}
-.loadbar.ok {
-  background: #1e2a22; border-bottom-color: #2f5c3f; color: var(--ok);
-}
+.loadbar.ok { border-left-color: var(--ok); }
 /* Warnings ride along with a successful export: the files were written, but
    something in them needs a human. */
-.export-warn {
-  color: var(--ink-2); padding-left: 12px;
-  border-left: 1px solid var(--line-bright);
-}
+.loadbar-warnings { flex-basis: 100%; margin: 0; padding: 0 0 0 16px; color: var(--ink-2); font-size: 12px; line-height: 20px; }
+
+/* ---------- graphs, actions ---------- */
 
 .graphs-wrap {
   flex: 1; min-width: 0; overflow-y: auto;
-  background: var(--panel-0); padding: 14px 16px;
+  background: var(--panel-0); padding: 24px;
 }
+.graphs-inner { max-width: 1200px; margin: 0 auto; }
 .graphcard {
   background: var(--panel-1);
   border: 1px solid var(--line);
-  border-radius: var(--r);
-  padding: 10px 14px 14px;
-  margin-bottom: 14px;
+  border-radius: var(--r-card);
+  padding: 12px 16px 16px;
+  margin-bottom: 16px;
 }
 .graphcard-head {
-  display: flex; align-items: baseline; gap: 10px;
-  margin-bottom: 6px; flex-wrap: wrap;
+  display: flex; align-items: center; gap: 12px;
+  margin-bottom: 8px; flex-wrap: wrap;
 }
-.graphcard-title {
-  font-family: var(--cond); font-size: 13px; font-weight: 600;
-  letter-spacing: 0.06em; color: var(--ink); margin: 0;
-}
+.graphcard-title { font-size: 14px; font-weight: 500; color: var(--ink); margin: 0; }
+.graphcard .channel-row input[type='number'] { width: 96px; }
+
+.step-num { font-size: 12px; color: var(--ink-3); min-width: 16px; text-align: right; }
+.graphcard.active-prog { border-color: var(--accent); }
 
 .state-card {
   border: 1px solid var(--line);
-  border-left: 3px solid var(--ok);
   border-radius: var(--r);
-  padding: 8px 10px 4px;
+  padding: 8px 12px 4px;
   margin-bottom: 8px;
   background: var(--panel-2);
 }
-.step-num {
-  font-size: 10px; color: var(--ink-3);
-  min-width: 16px; text-align: right;
-}
-.graphcard.active-prog { border-color: var(--ok); }
+
+.empty-state { padding: 48px 24px; text-align: center; color: var(--ink-3); max-width: 480px; margin: 0 auto; }
 
 /* ---------- motion ---------- */
 
-.motion-wrap { display: flex; flex-direction: column; gap: 14px; }
+.motion-wrap { display: flex; flex-direction: column; gap: 16px; }
 .motion-bar {
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
   background: var(--panel-1); border: 1px solid var(--line);
-  border-radius: var(--r); padding: 10px 14px;
+  border-radius: var(--r-card); padding: 8px 12px;
 }
-/* Columns are capped at the chosen width rather than stretching to fill.
-   auto-fit + 1fr made every card grow to the panel width, so a design with one
-   mechanism drew a 200-unit sketch at ~900px and had to be scrolled. minmax(0,
-   W) keeps a track at most W wide, and still lets it shrink below W on a narrow
-   panel instead of overflowing. */
+/* Columns are capped at the chosen width rather than stretching to fill, so a
+   design with one mechanism does not draw its sketch across the whole panel. */
 .motion-grid {
-  display: grid; gap: 14px;
+  display: grid; gap: 16px;
   grid-template-columns: repeat(auto-fill, minmax(0, var(--motion-card-w, 260px)));
   justify-content: start;
 }
-/* Belt and braces: even if a card ends up wider than intended, the drawing
-   itself never exceeds the chosen size. */
 .motion-stage svg { display: block; max-width: 100%; height: auto; }
 .motion-size {
   display: flex; align-items: center; gap: 8px;
   margin-left: auto; padding-left: 12px;
-  border-left: 1px solid var(--line-bright);
+  border-left: 1px solid var(--line);
 }
 .motion-card {
   background: var(--panel-1); border: 1px solid var(--line);
-  border-radius: var(--r); padding: 10px 14px 12px;
+  border-radius: var(--r-card); padding: 12px 16px 16px;
 }
-.motion-head {
-  display: flex; align-items: baseline; gap: 10px; margin-bottom: 4px;
-}
+.motion-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 8px; }
 .motion-stage {
   background: var(--panel-0); border: 1px solid var(--line);
-  border-radius: var(--r); padding: 6px;
+  border-radius: var(--r); padding: 8px;
 }
-.motion-readout {
-  display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px;
+.motion-readout { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
+
+.trigger-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.trigger-chip {
+  display: inline-flex; align-items: center; gap: 8px;
+  height: 28px; padding: 0 12px; font-size: 12px;
+  border-radius: var(--r);
+  border: 1px solid var(--line); background: var(--panel-2);
+  color: var(--ink-2); cursor: pointer;
+  transition: background-color 140ms var(--ease), border-color 140ms var(--ease);
 }
+.trigger-chip:hover { border-color: var(--line-bright); }
+.trigger-chip.on { background: var(--panel-3); border-color: var(--boolean); color: var(--ink); }
+.trigger-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-3); }
+.trigger-chip.on .trigger-dot { background: var(--boolean); }
 
 /* ---------- library ---------- */
 
 .lib-overlay {
   position: fixed; inset: 0; z-index: 50;
-  background: rgba(10,12,13,0.6);
+  background: rgba(10, 12, 13, 0.6);
   display: flex; align-items: center; justify-content: center;
 }
 .lib-panel {
-  width: 560px; max-width: calc(100vw - 40px);
-  max-height: calc(100vh - 80px);
+  width: 600px; max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 96px);
   overflow-y: auto;
   background: var(--panel-1);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 18px 20px;
-  box-shadow: 0 12px 40px rgba(0,0,0,0.5);
+  border: 1px solid var(--line-bright);
+  border-radius: var(--r-panel);
+  padding: 20px 24px 24px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
 }
-.lib-head {
-  display: flex; align-items: center; justify-content: space-between;
-  margin-bottom: 4px;
-}
-.lib-grid { margin-bottom: 8px; }
+.lib-panel .railhead { margin: 24px 0 4px; }
+.lib-head { display: flex; align-items: center; justify-content: space-between; }
 .lib-row {
   display: flex; align-items: flex-start; gap: 12px;
   padding: 8px 0; border-bottom: 1px solid var(--panel-2);
 }
 .lib-row:last-child { border-bottom: none; }
-.lib-title { font-size: 12.5px; font-weight: 500; color: var(--ink); margin-bottom: 2px; }
-.lib-desc { font-size: 11.5px; color: var(--ink-2); line-height: 1.45; }
+.lib-title { font-size: 13px; font-weight: 500; color: var(--ink); }
+.lib-desc { font-size: 12px; color: var(--ink-2); line-height: 18px; }
 
 .lib-dot {
-  width: 12px; height: 12px; flex: 0 0 12px; margin-top: 3px;
+  width: 10px; height: 10px; flex: 0 0 10px; margin-top: 5px;
   border-radius: 50%; background: var(--acc);
 }
 
-/* Standalone port-shape swatches for the library -- independent of the
-   .react-flow__handle specificity used on the canvas itself. */
+/* Standalone port-shape swatches for the library. */
 .port-icon {
   flex: 0 0 16px; width: 16px; height: 16px; margin-top: 2px;
   background: var(--h);
@@ -551,59 +645,16 @@ body {
 .port-icon.square { border-radius: 2px; }
 .port-icon.triangle { clip-path: polygon(0% 0%, 100% 50%, 0% 100%); width: 15px; }
 .port-icon.hexagon { clip-path: polygon(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%); }
-.port-icon.bar { width: 18px; height: 8px; margin-top: 6px; border-radius: 2px; }
+.port-icon.bar { width: 7px; height: 18px; margin: 0 4px 0 5px; border-radius: 2px; }
 .port-icon.bigsquare { width: 18px; height: 18px; border-radius: 2px; margin-top: -1px; }
 .port-icon.pentagon { clip-path: polygon(50% 0%, 100% 38%, 82% 100%, 18% 100%, 0% 38%); width: 15px; }
 .port-icon.diamond { clip-path: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%); width: 14px; }
 
-
-/* --- Design / Programming layers -----------------------------------------
-   One graph, two lenses. The inactive layer stays VISIBLE rather than hidden:
+/* --- Mechanism / Programming layers ----------------------------------------
+   One graph, two lenses. The inactive layer stays visible rather than hidden:
    a condition is about a specific solid, so hiding the mechanism while wiring
-   logic would remove the thing the logic refers to. Dimming keeps the wire
-   endpoints findable while making it obvious which layer is being edited.
-   Pointer events stay on so a dimmed block can still be clicked -- switching
-   tabs to fix a typo would be a pointless interruption. */
+   logic would remove the thing the logic refers to. Pointer events stay on so
+   a dimmed block can still be clicked. */
 .layer-dim .node { opacity: 0.3; filter: saturate(0.5); }
 .layer-dim .node.sel { opacity: 0.85; filter: none; }
 .layer-dim .react-flow__handle { opacity: 0.25; }
-
-.state-tag {
-  color: var(--boolean); font-family: var(--cond); font-size: 9px;
-  white-space: nowrap; padding-right: 5px;
-}
-
-/* The mode switch sits with the palette, since it changes what the palette
-   offers as much as what the canvas emphasises. */
-.layer-switch { display: flex; gap: 0; margin-bottom: 10px; }
-.layer-switch button {
-  flex: 1; font-size: 11px; padding: 6px 8px;
-  background: var(--panel-2); color: var(--ink-2);
-  border: 1px solid var(--line); cursor: pointer;
-}
-.layer-switch button:first-child { border-radius: 4px 0 0 4px; }
-.layer-switch button:last-child { border-radius: 0 4px 4px 0; border-left: none; }
-.layer-switch button.on {
-  background: var(--panel-3); color: var(--ink); border-color: var(--line-bright);
-}
-
-/* Trigger switches in the Motion tab. */
-.trigger-row {
-  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  padding: 8px 0 0;
-}
-.trigger-chip {
-  display: inline-flex; align-items: center; gap: 6px;
-  font-size: 11px; padding: 4px 9px; border-radius: 999px;
-  border: 1px solid var(--line-bright); background: var(--panel-2);
-  color: var(--ink-2); cursor: pointer;
-}
-.trigger-chip.on {
-  background: color-mix(in srgb, var(--boolean) 22%, var(--panel-2));
-  border-color: var(--boolean); color: var(--ink);
-}
-.trigger-dot {
-  width: 8px; height: 8px; border-radius: 50%;
-  background: var(--ink-3);
-}
-.trigger-chip.on .trigger-dot { background: var(--boolean); }

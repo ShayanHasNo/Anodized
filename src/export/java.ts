@@ -55,6 +55,7 @@ import { generateCmd3 } from './java2027';
 import { UNITS } from '../sim/units';
 import { MOTORS } from '../sim/motors';
 import type { ZipEntry } from './zip';
+import type { Action, Program } from '../ActionsView';
 
 /* --- naming ---------------------------------------------------------------
    Box labels are free text ("Elevator (cascade)", "4-bar / wrist"), and Java
@@ -201,7 +202,7 @@ export function planSubsystems(
     // Rotor rotations -> display units. A drum converts rotation to travel;
     // a rotational chain just divides by the reduction.
     const perOutputRotation = mech.linearDisplay
-      ? 2 * Math.PI * (mech.radius ?? 0)   // metres of cable per output turn
+      ? 2 * Math.PI * (mech.linearPerRad ?? 0)   // metres of carriage travel per output turn
       : 2 * Math.PI;                        // radians per output turn
     const toBase = UNITS[mode === 'velocity' ? velUnit : posUnit]?.toBase ?? 1;
     const unitsPerMotorRotation = perOutputRotation / mech.ratio / toBase;
@@ -315,7 +316,7 @@ function constantsFile(p: SubsystemPlan): string {
   ).join('\n');
 
   const conversionComment = m.linearDisplay
-    ? `   * One output rotation pays out 2*pi*r = ${num(2 * Math.PI * (m.radius ?? 0), 6)} m of cable,\n`
+    ? `   * One output rotation pays out 2*pi*r = ${num(2 * Math.PI * (m.linearPerRad ?? 0), 6)} m of travel,\n`
       + `   * and the rotor turns ${num(m.ratio, 4)} times per output rotation.`
     : `   * One output rotation is 2*pi rad, and the rotor turns ${num(m.ratio, 4)} times\n`
       + `   * per output rotation.`;
@@ -1041,8 +1042,8 @@ function simFile(p: SubsystemPlan): string {
       new ElevatorSim(
           DCMotor.${dc}(${count}),
           ${num(m.ratio, 4)},
-          ${num(m.solid.mass, 4)},
-          ${num(m.radius ?? 0.025, 5)},
+          ${num(m.inertiaSolid / Math.max(1e-12, (m.linearPerRad ?? 0.025) ** 2), 4)},
+          ${num(m.linearPerRad ?? 0.025, 5)},
           MIN_HEIGHT_METERS,
           MAX_HEIGHT_METERS,
           true,
@@ -1422,8 +1423,8 @@ export interface GeneratedExport {
  * Which flavour of robot code to emit.
  *
  * 'classic' targets today's WPILib: SubsystemBase, a switch in periodic().
- * 'cmd3' targets the 2027 commands-v3 framework: Mechanism, coroutine-backed
- * commands, and the declarative StateMachine API. They are separate generators
+ * 'cmd3' targets the 2027 commands-v3 framework and emits a whole robot
+ * project (see docs/code-export.md). They are separate generators
  * rather than one with flags because the two frameworks disagree about what a
  * subsystem IS -- one is scheduled and polls, the other hands out commands that
  * own it -- and a single template trying to be both would serve neither.
@@ -1433,8 +1434,9 @@ export type CodegenTarget = 'classic' | 'cmd3';
 export function generateJava(
   sys: System, groups: MechanismGroup[], designName: string,
   target: CodegenTarget = 'classic',
+  programs: Program[] = [], actions: Action[] = [],
 ): GeneratedExport {
-  if (target === 'cmd3') return generateCmd3(sys, groups, designName);
+  if (target === 'cmd3') return generateCmd3(sys, groups, designName, programs, actions);
   const plans = planSubsystems(sys, groups);
   const entries: ZipEntry[] = [];
   const warnings: string[] = [];

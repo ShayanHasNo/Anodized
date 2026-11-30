@@ -67,10 +67,12 @@ src/sim/           headless solver, no React dependency
   blocks.ts         block schemas, port types, connection validation
   compile.ts        graph traversal -> flat solver parameters
   solver.ts         the timestep loop (PID / bang-bang / LQR dispatch)
+src/export/        Java code generation (see docs/code-export.md)
 src/canvas/        node + edge components
 src/Chart.tsx       dual-axis plot with a brownout band
 src/Inspector.tsx   property editor for the selected block
 src/Library.tsx     port + block reference panel
+src/Menu.tsx        dropdown used by the top bar
 ```
 
 `src/sim` is pure functions — importable from a test runner or a bare script,
@@ -97,8 +99,33 @@ Error sources are limited to position and velocity — current and torque are
 solved later in the same timestep, so reading them back would make an
 algebraic loop, not a control loop.
 
+**Multi-stage elevators are one block.** An elevator solid takes a stage
+count, a rigging type and a mass per lower stage. Cascade rigging moves the
+carriage N times the cable and loads the motor to match; continuous rigging
+moves it 1:1 and picks the stages up in turn. Arms and elevators can have
+hard stops.
+
+**Jointed chains share load by pose.** An arm carrying a wrist carrying a
+gripper is three mechanisms linked by joints. Every step, each one's gravity
+load and inertia are recomputed from where the bodies below it actually are,
+and a child's acceleration pushes back on its parent. Coriolis terms are left
+out.
+
+**Starters.** The palette can drop a wired cascade elevator, or an arm with a
+wrist, so those two shapes don't have to be built by hand.
+
+## Finding your way around
+
+The top bar holds the design name, the four views (Design, Graphs, Motion,
+Actions), the run controls and a File menu (save, open, export code). On
+Design, the palette is on the left and switches between Mechanism and
+Programming blocks; selecting a block opens its inspector over the canvas.
+The chart under the canvas can be hidden. The status bar at the bottom shows
+compile errors and the headline numbers on every view.
+
 ## Not built yet
 
-- Branching topologies — differentials, dual-motor merges (two motors driving
-  one shaft is explicitly rejected today, not silently mishandled)
+- Branching topologies — differentials (including differential wrists) and
+  dual-motor merges. Two motors driving one shaft is explicitly rejected
+  today, not silently mishandled
 - Feedforward-only and motion-profiled controllers

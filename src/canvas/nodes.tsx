@@ -1,5 +1,5 @@
 import { Handle, Position, NodeResizer, NodeProps } from '@xyflow/react';
-import { Block, PortType } from '../sim/blocks';
+import { Block, PortType, stageCount } from '../sim/blocks';
 import { MOTORS } from '../sim/motors';
 
 export const TYPE_COLOR: Record<PortType, string> = {
@@ -44,6 +44,15 @@ export const KIND_ACCENT: Record<string, string> = {
   trigger: 'var(--boolean)',
 };
 
+/** Display names for block kinds. Acronyms and two-word kinds need spelling out. */
+export const KIND_LABEL: Record<string, string> = {
+  battery: 'Battery', motor: 'Motor', gear: 'Gear', gearbox: 'Gearbox', belt: 'Belt',
+  drum: 'Drum', solid: 'Solid', joint: 'Joint', plotter: 'Plotter', state: 'States',
+  pid: 'PID', bangbang: 'Bang-bang', lqr: 'LQR', voltage: 'Voltage',
+  limitSwitch: 'Limit switch', encoder: 'Encoder', if: 'If',
+  waitUntil: 'Wait until', while: 'While', trigger: 'Trigger',
+};
+
 function Port({
   id, type, direction, position, offset,
 }: {
@@ -77,7 +86,7 @@ function Shell({
       style={{ ['--acc' as string]: KIND_ACCENT[accentKind ?? kind] }}
     >
       <div className="node-head">
-        <span className="node-kind">{kind}</span>
+        <span className="node-kind">{KIND_LABEL[kind] ?? kind}</span>
         <span className="node-id">{id}</span>
       </div>
       <div className="node-body">
@@ -155,13 +164,15 @@ export function SolidNode({ data, id, selected }: NodeProps) {
     <Shell kind="solid" id={id} selected={selected} hasError={hasError}
       title={`${b.mass} kg`}
       sub={<>{GRAVITY_LABEL[b.gravityMode]}<br />
-        {linear ? 'J from drum radius' : `J = ${(b.inertia ?? 0).toFixed(3)} kg·m²`}</>}>
+        {!linear ? `J = ${(b.inertia ?? 0).toFixed(3)} kg·m²`
+          : stageCount(b) > 1 ? `${stageCount(b)}-stage ${b.rigging ?? 'cascade'}`
+          : 'J from drum radius'}</>}>
       <Port id="in" type={linear ? 'linear' : 'rotational'} direction="in" position={Position.Left} offset="60%" />
-      <span className="handle-tag" style={{ top: -17, left: 76 }}>mount</span>
+      <span className="handle-tag" style={{ top: -20, left: 100 }}>mount</span>
       <Port id="mount" type="mount" direction="in" position={Position.Top} offset="50%" />
-      <span className="handle-tag" style={{ top: '58%', left: 178 }}>tip</span>
+      <span className="handle-tag" style={{ top: 'calc(60% - 6px)', left: 188 }}>tip</span>
       <Port id="tip" type="mount" direction="out" position={Position.Right} offset="60%" />
-      <span className="handle-tag" style={{ top: '92%', left: 178 }}>sense</span>
+      <span className="handle-tag" style={{ top: 'calc(88% - 6px)', left: 188 }}>sense</span>
       <Port id="sense" type="sense" direction="out" position={Position.Right} offset="88%" />
       <Port id="signal" type="signal" direction="out" position={Position.Bottom} offset="50%" />
     </Shell>
@@ -190,7 +201,7 @@ export function PlotterNode({ id, selected, data }: NodeProps) {
   return (
     <div className={`node${selected ? ' sel' : ''}`} style={{ ['--acc' as string]: KIND_ACCENT.plotter }}>
       <div className="node-head">
-        <span className="node-kind">plotter</span>
+        <span className="node-kind">Plotter</span>
         <span className="node-id">{id}</span>
       </div>
       <div className="node-body">
@@ -200,8 +211,8 @@ export function PlotterNode({ id, selected, data }: NodeProps) {
           x — time
         </div>
       </div>
-      <span className="handle-tag" style={{ top: -17, left: 46 }}>x</span>
-      <span className="handle-tag" style={{ top: -17, left: 119 }}>y</span>
+      <span className="handle-tag always" style={{ top: -20, left: 62 }}>x</span>
+      <span className="handle-tag always" style={{ top: -20, left: 134 }}>y</span>
       <Port id="x" type="signal" direction="in" position={Position.Top} offset="30%" />
       <Port id="y" type="signal" direction="in" position={Position.Top} offset="72%" />
     </div>
@@ -291,7 +302,7 @@ export function GroupNode({ id, selected, data }: NodeProps) {
               box is resized, and so dragging from it can never be confused
               with dragging a resize handle. */}
           <span className="group-port">
-            <span className="handle-tag" style={{ top: -16, left: -18 }}>states</span>
+            <span className="handle-tag" style={{ top: -2, left: 24 }}>states</span>
             <Handle
               id="mechanism" type="source" position={Position.Right}
               className="xy-handle hexagon"
@@ -339,10 +350,10 @@ export function LimitSwitchNode({ data, id, selected }: NodeProps) {
   const b = (data as Data).block as Extract<Block, { kind: 'limitSwitch' }>;
   const hasError = (data as Data).hasError;
   return (
-    <Shell kind="limit switch" accentKind="limitSwitch" id={id} selected={selected} hasError={hasError}
+    <Shell kind="limitSwitch" id={id} selected={selected} hasError={hasError}
       title={b.label || 'Limit switch'}
       sub={<>true when pos {DIR_LABEL[b.direction]} {b.position}<br />arms and elevators only</>}>
-      <span className="handle-tag" style={{ top: -17, left: 76 }}>solid</span>
+      <span className="handle-tag" style={{ top: -20, left: 98 }}>solid</span>
       <Port id="solid" type="sense" direction="in" position={Position.Top} offset="50%" />
       <Port id="value" type="boolean" direction="out" position={Position.Right} offset="60%" />
       <Port id="signal" type="signal" direction="out" position={Position.Bottom} offset="50%" />
@@ -357,7 +368,7 @@ export function EncoderNode({ data, id, selected }: NodeProps) {
     <Shell kind="encoder" id={id} selected={selected} hasError={hasError}
       title={b.label || 'Encoder'}
       sub={<>true when {b.mode} {DIR_LABEL[b.direction]} {b.threshold}<br />reads the solid it watches</>}>
-      <span className="handle-tag" style={{ top: -17, left: 76 }}>solid</span>
+      <span className="handle-tag" style={{ top: -20, left: 98 }}>solid</span>
       <Port id="solid" type="sense" direction="in" position={Position.Top} offset="50%" />
       <Port id="value" type="boolean" direction="out" position={Position.Right} offset="60%" />
       <Port id="signal" type="signal" direction="out" position={Position.Bottom} offset="50%" />
@@ -373,10 +384,10 @@ export function IfNode({ data, id, selected }: NodeProps) {
     <Shell kind="if" id={id} selected={selected} hasError={hasError}
       title={b.label || b.op.toUpperCase()}
       sub={<>{unary ? 'inverts its input' : `true when both sides ${b.op === 'and' ? 'are' : 'or either is'} true`}</>}>
-      <span className="handle-tag" style={{ top: '48%', left: -14 }}>A</span>
+      <span className="handle-tag always" style={{ top: 'calc(55% - 6px)', left: -20 }}>A</span>
       <Port id="a" type="boolean" direction="in" position={Position.Left} offset="55%" />
       {!unary && <>
-        <span className="handle-tag" style={{ top: '68%', left: -14 }}>B</span>
+        <span className="handle-tag always" style={{ top: 'calc(75% - 6px)', left: -20 }}>B</span>
         <Port id="b" type="boolean" direction="in" position={Position.Left} offset="75%" />
       </>}
       <Port id="value" type="boolean" direction="out" position={Position.Right} offset="60%" />
@@ -389,7 +400,7 @@ export function WaitUntilNode({ data, id, selected }: NodeProps) {
   const b = (data as Data).block as Extract<Block, { kind: 'waitUntil' }>;
   const hasError = (data as Data).hasError;
   return (
-    <Shell kind="wait until" accentKind="waitUntil" id={id} selected={selected} hasError={hasError}
+    <Shell kind="waitUntil" id={id} selected={selected} hasError={hasError}
       title={b.label || 'Wait until'}
       sub={<>latches true and stays true<br />once its input first fires</>}>
       <Port id="a" type="boolean" direction="in" position={Position.Left} offset="60%" />

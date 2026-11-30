@@ -16,7 +16,7 @@ const BLOCK_DOCS: { kind: string; name: string; desc: string }[] = [
   { kind: 'battery', name: 'Battery', desc: 'Open-circuit voltage and internal resistance. Everything else\u2019s current draw sags this.' },
   { kind: 'motor', name: 'Motor', desc: 'Pick a model, set a count. Two motors is 2\u00d7 torque at the same speed, not a second block.' },
   { kind: 'gear', name: 'Gearbox', desc: 'Gearbox or belt (rotation in, rotation out), with an option to add a drum so the same block also converts to travel — or a standalone drum for pure conversion with no reduction.' },
-  { kind: 'solid', name: 'Solid', desc: 'Mass and inertia, with a gravity mode: none (flywheel), constant (elevator), or angle-dependent (arm). One block, three mechanisms.' },
+  { kind: 'solid', name: 'Solid', desc: 'Mass and inertia, with a gravity mode: none (flywheel), constant (elevator), or angle-dependent (arm). One block, three mechanisms. Arms and elevators can have hard stops. An elevator can have several moving stages; see \u201cMulti-stage elevators\u201d below.' },
   { kind: 'joint', name: 'Joint', desc: 'Connects two solids into a multi-part mechanism — an arm carrying a wrist. See "Joints" below for how to wire one.' },
   { kind: 'pid', name: 'PID', desc: 'Classic proportional-integral-derivative control on a position or velocity channel, plus a constant feedforward.' },
   { kind: 'bangbang', name: 'Bang-bang', desc: 'Full output toward the target, nothing inside a deadband. Cheap and chattery \u2014 no in-between.' },
@@ -48,7 +48,38 @@ const JOINT_DOCS: JointDoc[] = [
   },
   {
     title: 'What actually gets coupled',
-    desc: 'Two real effects: the child\u2019s weight loads onto the parent (its mass and gravity reflect through the parent\u2019s tip radius or drum radius, same as a mounted load would), and — for revolute joints only — the child\u2019s gravity depends on the parent\u2019s current angle, live, every step. A wrist held level swings differently depending on whether the arm is horizontal or vertical.',
+    desc: 'Three effects, all recomputed every step from where the whole chain is right now. Weight: each body below loads the ones above it at its actual centre of mass, so an arm carries more with its wrist held out than folded back. Inertia: the same masses add inertia by the square of their distance. Reaction: accelerating a child pushes back on its parent, so snapping a wrist up kicks the arm down. This runs through every level, so a gripper on a wrist on an arm loads all three.',
+  },
+  {
+    title: 'Directions',
+    desc: 'A pivoting child\u2019s angle is measured from its parent, and a root arm\u2019s from level. An elevator slides vertically unless an arm sits above it in the chain; then it telescopes along that arm and only fights the part of gravity pointing along it.',
+  },
+  {
+    title: 'What is left out',
+    desc: 'Coriolis and centrifugal coupling between links, and wrists driven by two motors through a differential.',
+  },
+];
+
+const ELEVATOR_DOCS: JointDoc[] = [
+  {
+    title: 'One block, several stages',
+    desc: 'Set Moving stages on an elevator solid to model a multi-stage elevator without placing a solid per stage. The count includes the carriage. Mass is then the carriage, and each stage below it gets the lower-stage mass. Position is always the carriage height.',
+  },
+  {
+    title: 'Cascade rigging',
+    desc: 'Every stage extends at once. The carriage travels as many times the cable as there are stages, so it is fast, and the motor feels each stage\u2019s weight multiplied by how far up the stack it sits. A three-stage cascade carries its carriage at three times the load of a single stage.',
+  },
+  {
+    title: 'Continuous rigging',
+    desc: 'One cable run. The carriage travels the cable 1:1 and the stages lift in turn, carriage first, so the load steps up as each stage is picked up. This needs a travel per stage to know when that happens; without one the whole stack is treated as lifted from the start.',
+  },
+  {
+    title: 'Travel and stops',
+    desc: 'Travel per stage sets hard stops at zero and at the full height of the stack. Lower stop and Upper stop set them directly on any arm or elevator. A mechanism reaching a stop halts there and can drive back off it.',
+  },
+  {
+    title: 'Starters',
+    desc: 'The Starters section of the palette drops a wired cascade elevator, or an arm carrying a wrist, with controllers attached.',
   },
 ];
 
@@ -140,7 +171,19 @@ export function Library({ onClose }: { onClose: () => void }) {
           </div>
         </div>
 
-        <h3 className="railhead">Joints — tip, mount, and tip radius</h3>
+        <h3 className="railhead">Multi-stage elevators</h3>
+        <div className="lib-grid">
+          {ELEVATOR_DOCS.map((j) => (
+            <div className="lib-row" key={j.title}>
+              <div>
+                <div className="lib-title">{j.title}</div>
+                <div className="lib-desc">{j.desc}</div>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <h3 className="railhead">Joints</h3>
         <div className="lib-grid">
           {JOINT_DOCS.map((j) => (
             <div className="lib-row" key={j.title}>
@@ -154,16 +197,11 @@ export function Library({ onClose }: { onClose: () => void }) {
             <div>
               <div className="lib-title">Tip radius</div>
               <div className="lib-desc">
-                A field on rotational solids (arm or flywheel type), in the
-                inspector under Solid. It\u2019s the distance from this solid\u2019s
-                pivot out to where its tip actually is — the point something
-                gets mounted. Ordinary solids never need it. It only matters
-                once a joint attaches a child here, because it\u2019s what turns
-                the child\u2019s mass into a torque and an inertia the parent
-                actually feels: a heavier tip radius means the same child mass
-                loads the parent harder, exactly like moving a weight further
-                out on a lever. Leave it unset and compiling will say which
-                solid needs one.
+                The distance from a rotating solid\u2019s pivot to the point where
+                the next mechanism mounts. It sets how hard a mounted child
+                loads its parent, like moving a weight further out on a lever.
+                Leave it unset and the solid is treated as a uniform rod, with
+                its tip at twice the centre-of-gravity distance.
               </div>
             </div>
           </div>

@@ -14,6 +14,7 @@ import {
   ControllerBlock, LqrBlock, JointBlock, StateBlock, MechanismState,
   CONTROL_KINDS, Edge, SensorBlock, LogicBlock,
   PROGRAMMING_KINDS, SENSOR_KINDS,
+  stageCount,
 } from './blocks';
 import { MotorConstants, getMotor } from './motors';
 import { scaleFromBase } from './units';
@@ -44,6 +45,17 @@ export interface Mechanism {
   ratio: number;        // G, cumulative reduction (drums excluded)
   efficiency: number;   // eta, cumulative
   radius: number | null; // drum radius, m -- null for pure rotational chains
+  /**
+   * Metres the CARRIAGE travels per radian of output shaft, or null for a
+   * rotational chain. Equal to the drum radius for a single-stage or
+   * continuously rigged elevator, and `stages` times it for a cascade. Every
+   * conversion between shaft angle and elevator height goes through this, not
+   * through the bare radius.
+   */
+  linearPerRad: number | null;
+  /** Hard stops as output shaft angles, rad. Null means no stop on that side. */
+  thetaMin: number | null;
+  thetaMax: number | null;
 
   // Mutable: a joint coupling pass adjusts these after every mechanism is
   // independently resolved, to reflect a mounted child's mass onto its parent.
@@ -103,6 +115,22 @@ export interface Mechanism {
    * this shaft rather than solving them separately.
    */
   passiveChildren: SolidBlock[];
+  /**
+   * Powered mechanisms jointed directly onto this one (onto its own solid, or
+   * onto an unpowered stage it carries), and the mechanism this one is jointed
+   * onto. Together they form the tree chainLoad() walks.
+   */
+  children: Mechanism[];
+  parentMech: Mechanism | null;
+  /**
+   * This body's own inertia at its output shaft, including unpowered solids it
+   * carries but NOT jointed mechanisms. inertiaSolid is the same thing plus
+   * the jointed chain at its most extended, for the numbers that have to be
+   * fixed in advance (LQR gains, the timestep, exported constants).
+   */
+  ownInertia: number;
+  /** Gravity torque with the whole chain level and extended, N-m. */
+  nominalGravityTorque: number;
 
   /** Controller driving the motor's command port, if one is wired up. */
   controller: ControllerBlock | null;
@@ -208,6 +236,105 @@ export class CompileError extends Error {
   }
 }
 
+/* --- jointed chains ---------------------------------------------------------
+ *
+ * A mechanism that carries others feels them in two ways that both change as
+ * the chain moves: their weight acts at wherever their centres of mass are
+ * right now, and their mass adds inertia by the square of how far out it is.
+ * An arm holding a wrist out straight carries more than the same arm with the
+ * wrist folded back, so neither can be folded into a constant at compile time.
+ *
+ * chainLoad() computes both for one mechanism from a pose. The solver calls it
+ * every step with live angles; compile() calls it once with the chain level
+ * and extended for the numbers that must be fixed up front.
+ *
+ * The model is a planar chain of point masses at each body's centre of mass.
+ * Conventions, matching how positions are entered:
+ *   - a rotating body's angle is measured from its parent, and from level for
+ *     a root (0 = horizontal)
+ *   - an elevator slides vertically, unless a rotating body sits above it in
+ *     the chain, in which case it telescopes along that body
+ *   - a flywheel-type body (no gravity) carries mass but sets no direction
+ */
+
+const isRotating = (m: Mechanism) => !m.linearDisplay;
+const setsDirection = (m: Mechanism) => isRotating(m) && m.solid.gravityMode === 'angleDependent';
+
+/** Everything that moves with this body: its solid, extra stages, carried solids. */
+export function bodyMass(m: Mechanism): number {
+  const stages = stageCount(m.solid);
+  return m.solid.mass
+    + (stages > 1 ? (stages - 1) * Math.max(0, m.solid.stageMass ?? 0) : 0)
+    + m.passiveChildren.reduce((sum, sb) => sum + sb.mass, 0);
+}
+
+/** Pivot to mount point. A solid with none entered is treated as a uniform rod. */
+export const tipRadiusOf = (m: Mechanism): number =>
+  m.solid.tipRadius && m.solid.tipRadius > 0 ? m.solid.tipRadius : 2 * (m.solid.cgRadius ?? 0);
+
+export function chainLoad(
+  mech: Mechanism, thetaOf: (m: Mechanism) => number,
+): { gravity: number; inertia: number } {
+  /** World angle of the nearest direction-setting body at or above m. */
+  const heading = (m: Mechanism | null): number | null => {
+    let angle = 0;
+    let found = false;
+    for (let c = m; c; c = c.parentMech) {
+      if (setsDirection(c)) { angle += thetaOf(c); found = true; }
+    }
+    return found ? angle : null;
+  };
+  /** Direction a body lies or slides along. */
+  const axis = (m: Mechanism): number => {
+    if (isRotating(m)) return heading(m) ?? 0;
+    return heading(m.parentMech) ?? Math.PI / 2;
+  };
+
+  const rotating = isRotating(mech);
+  let moment = 0;      // sum of mass * horizontal distance, for a rotating root
+  let carried = 0;     // total mass below, for a sliding root
+  let inertia = mech.ownInertia;
+
+  /* (ox, oy) is where body b is mounted, relative to mech's own pivot. */
+  const visit = (b: Mechanism, ox: number, oy: number) => {
+    const a = axis(b);
+    const ux = Math.cos(a), uy = Math.sin(a);
+    // Along its axis: where its mass sits, and where things mount on it.
+    const massAt = isRotating(b) ? (b.solid.cgRadius ?? 0) : thetaOf(b) * b.linearPerRad!;
+    const mountAt = isRotating(b) ? tipRadiusOf(b) : massAt;
+    if (b !== mech) {
+      const m = bodyMass(b);
+      const cx = ox + massAt * ux, cy = oy + massAt * uy;
+      if (rotating) {
+        moment += m * cx;
+        // Parallel axis: the body's own inertia about its centre of mass too.
+        const own = isRotating(b)
+          ? Math.max(0, (b.solid.inertia ?? 0) - (setsDirection(b) ? m * massAt * massAt : 0))
+          : 0;
+        inertia += m * (cx * cx + cy * cy) + own;
+      } else {
+        carried += m;
+      }
+    }
+    for (const c of b.children) visit(c, ox + mountAt * ux, oy + mountAt * uy);
+  };
+  visit(mech, 0, 0);
+
+  if (rotating) {
+    const gravity = mech.solid.gravityMode === 'none'
+      ? 0
+      : mech.gravityTorque(axis(mech)) + G_ACCEL * moment;
+    return { gravity, inertia };
+  }
+  const lpr = mech.linearPerRad!;
+  // A slide only fights the part of gravity that points along it.
+  const along = Math.sin(axis(mech));
+  return {
+    gravity: (mech.gravityTorque(thetaOf(mech)) + G_ACCEL * lpr * carried) * along,
+    inertia: inertia + lpr * lpr * carried,
+  };
+}
+
 /** Walk downstream from a motor to its terminal solid, collecting gears. */
 function walkChain(
   motorId: string, byId: Map<string, Block>, next: Map<string, string>,
@@ -264,6 +391,7 @@ function resolveMechanism(
   // Resolve the solid block into inertia + a gravity torque function.
   let inertiaSolid: number;
   let gravityTorque: (theta: number) => number;
+  let linearPerRad: number | null = null;
 
   switch (solid.gravityMode) {
     case 'none': {
@@ -282,9 +410,41 @@ function resolveMechanism(
         );
       }
       const r = radius;
-      inertiaSolid = solid.mass * r * r;
-      const tg = solid.mass * G_ACCEL * r;
-      gravityTorque = () => tg;
+      const n = stageCount(solid);
+      const lower = n > 1 ? Math.max(0, solid.stageMass ?? 0) : 0;
+      if (n > 1 && (solid.rigging ?? 'cascade') === 'cascade') {
+        /* Cascade: stage k (1 = lowest) rises k times the cable travel, so it
+           is geared k times faster than the drum. Reflected inertia therefore
+           goes with k squared and gravity torque with k. The carriage is
+           stage n. */
+        const sumK = ((n - 1) * n) / 2;
+        const sumK2 = ((n - 1) * n * (2 * n - 1)) / 6;
+        linearPerRad = n * r;
+        inertiaSolid = r * r * (solid.mass * n * n + lower * sumK2);
+        const tg = G_ACCEL * r * (solid.mass * n + lower * sumK);
+        gravityTorque = () => tg;
+      } else if (n > 1) {
+        /* Continuous: the carriage rides the cable 1:1. The stages lift in
+           turn, carriage first, so the weight on the cable grows as each one
+           is picked up. Inertia uses the whole moving mass, which is exact at
+           full extension and conservative below it. Without a travel per
+           stage there is no way to know when each is picked up, so the whole
+           mass is carried throughout. */
+        linearPerRad = r;
+        inertiaSolid = r * r * (solid.mass + lower * (n - 1));
+        const travel = solid.stageTravel && solid.stageTravel > 0 ? solid.stageTravel : null;
+        gravityTorque = (theta) => {
+          const lifted = travel === null
+            ? n - 1
+            : Math.max(0, Math.min(n - 1, Math.floor((theta * r) / travel)));
+          return G_ACCEL * r * (solid.mass + lower * lifted);
+        };
+      } else {
+        linearPerRad = r;
+        inertiaSolid = solid.mass * r * r;
+        const tg = solid.mass * G_ACCEL * r;
+        gravityTorque = () => tg;
+      }
       break;
     }
     case 'angleDependent': {
@@ -350,7 +510,7 @@ function resolveMechanism(
         lqr.id,
       );
     }
-    const lqrPosScale = (solid.gravityMode === 'constant' ? radius! : 1)
+    const lqrPosScale = (solid.gravityMode === 'constant' ? linearPerRad! : 1)
       * scaleFromBase(solid.positionUnit ?? (solid.gravityMode === 'constant' ? 'm' : 'deg'));
     const a = (n * motor.Kt * ratio * ratio * efficiency) / (motor.Kv * motor.R * jEffOutput);
     const b = ((n * motor.Kt * ratio * efficiency * battery.vOc) / (motor.R * jEffOutput)) * lqrPosScale;
@@ -364,17 +524,36 @@ function resolveMechanism(
   // A drum turns shaft radians into metres first, then the unit scale takes
   // metres to whatever the user wants to read. Rotational chains skip the
   // radius step entirely.
-  const posScale = (linearDisplay ? radius! : 1) * scaleFromBase(positionUnit);
-  const velScale = (linearDisplay ? radius! : 1) * scaleFromBase(velocityUnit);
-  // initialPosition is given in the solid's own display unit.
-  const theta0 = solid.initialPosition / posScale;
+  const posScale = (linearDisplay ? linearPerRad! : 1) * scaleFromBase(positionUnit);
+  const velScale = (linearDisplay ? linearPerRad! : 1) * scaleFromBase(velocityUnit);
+
+  /* Hard stops. An explicit limit wins; otherwise a multi-stage elevator that
+     states its travel per stage is bounded by the stack it describes. */
+  const stackTravel = linearDisplay && stageCount(solid) > 1 && solid.stageTravel && solid.stageTravel > 0
+    ? stageCount(solid) * solid.stageTravel : null;
+  let thetaMin = solid.minPosition !== undefined ? solid.minPosition / posScale
+    : stackTravel !== null ? 0 : null;
+  let thetaMax = solid.maxPosition !== undefined ? solid.maxPosition / posScale
+    : stackTravel !== null ? stackTravel / linearPerRad! : null;
+  if (solid.gravityMode === 'none') { thetaMin = null; thetaMax = null; }
+  if (thetaMin !== null && thetaMax !== null && thetaMin >= thetaMax) {
+    throw new CompileError(
+      `Solid "${solid.id}" has a lower limit at or above its upper limit.`, solid.id,
+    );
+  }
+  // initialPosition is given in the solid's own display unit. A start outside
+  // the stops is pulled to the nearest one rather than rejected.
+  let theta0 = solid.initialPosition / posScale;
+  if (thetaMin !== null) theta0 = Math.max(thetaMin, theta0);
+  if (thetaMax !== null) theta0 = Math.min(thetaMax, theta0);
 
   return {
     motorBlock, motor, gears, solid,
-    ratio, efficiency, radius, inertiaSolid, jEffOutput,
+    ratio, efficiency, radius, linearPerRad, thetaMin, thetaMax, inertiaSolid, jEffOutput,
     friction: solid.friction, theta0, linearDisplay, gravityTorque,
     posScale, velScale, positionUnit, velocityUnit,
     parentAngleSource: null, mountedOn: null, mountedOnOwner: null, passiveChildren: [],
+    children: [], parentMech: null, ownInertia: inertiaSolid, nominalGravityTorque: gravityTorque(0),
     controller, errorSource, lqrGains,
   };
 }
@@ -632,20 +811,19 @@ export function compile(
     }
 
     /* --- coupling ------------------------------------------------------
-       Two effects, both static except where noted:
-         1. GRAVITY: a revolute child's weight depends on the world, not on
-            its own local angle -- so its gravity torque needs the parent's
-            angle added in. That parent angle is LIVE state, so it can't be
-            folded into a closure here; the solver adds it every step.
-         2. MASS: the child's total mass loads the parent, at the parent's
-            tip. This IS static (the child's mass never changes), so it is
-            folded into the parent's inertia and gravity torque once, right
-            here, rather than every timestep.
-       Left out on purpose: reaction torque from the child's own acceleration
-       (still a rigid-attachment approximation), a prismatic child's gravity
-       depending on parent orientation (needs the slide's world direction,
-       deferred), and recursive reflection past one level (a grandchild's
-       mass does not propagate through its parent to the grandparent). */
+       Unpowered solids are folded into the mechanism that carries them once,
+       here: they have no state of their own, so their mass and weight are
+       constants on their owner.
+
+       Powered mechanisms are only LINKED here (children / parentMech). Their
+       load on whatever carries them depends on the pose of the whole chain,
+       so the solver works it out every step through chainLoad(). The one
+       thing fixed in advance is the nominal case -- the chain level and fully
+       extended -- which sizes the LQR gains, the timestep and the exports.
+
+       Left out on purpose: Coriolis and centrifugal coupling between links.
+       The solver does apply the reaction of a child's acceleration to its
+       parent, which is the larger effect at FRC speeds. */
     const mechBySolidId = new Map(mechanisms.map((m) => [m.solid.id, m]));
     const solidById = new Map(
       blocks.filter((b): b is SolidBlock => b.kind === 'solid').map((b) => [b.id, b]),
@@ -716,6 +894,8 @@ export function compile(
       // neighbour even though the physics reflects mass further up.
       childMech.mountedOn = parentId;
       childMech.mountedOnOwner = ownerMech.solid.id;
+      childMech.parentMech = ownerMech;
+      ownerMech.children.push(childMech);
       if (j.jointType === 'revolute') childMech.parentAngleSource = parentId;
       const list = childrenOfParent.get(ownerMech.solid.id) ?? [];
       list.push(childMech);
@@ -734,39 +914,41 @@ export function compile(
       mech.lqrGains = { k1, k2, a, b };
     };
 
-    // Every parent that carries anything at all -- powered children, passive
-    // children, or both -- needs its inertia and gravity adjusted.
-    const parentsWithLoad = new Set([...childrenOfParent.keys(), ...passiveOfParent.keys()]);
-    for (const parentId of parentsWithLoad) {
-      const parentMech = mechBySolidId.get(parentId)!;
-      const powered = childrenOfParent.get(parentId) ?? [];
-      const passive = passiveOfParent.get(parentId) ?? [];
-      const totalChildMass =
-        powered.reduce((sum, c) => sum + c.solid.mass, 0)
-        + passive.reduce((sum, sb) => sum + sb.mass, 0);
-      const oldGravityTorque = parentMech.gravityTorque;
-
-      if (parentMech.linearDisplay) {
-        const r = parentMech.radius!;
-        parentMech.inertiaSolid += totalChildMass * r * r;
-        const addedGravity = totalChildMass * G_ACCEL * r;
-        parentMech.gravityTorque = (theta) => oldGravityTorque(theta) + addedGravity;
+    // Unpowered solids first: they become part of their owner's own body.
+    for (const [ownerId, passive] of passiveOfParent) {
+      const owner = mechBySolidId.get(ownerId)!;
+      const mass = passive.reduce((sum, sb) => sum + sb.mass, 0);
+      const own = owner.gravityTorque;
+      if (owner.linearDisplay) {
+        const r = owner.linearPerRad!;
+        owner.ownInertia += mass * r * r;
+        const added = mass * G_ACCEL * r;
+        owner.gravityTorque = (theta) => own(theta) + added;
       } else {
-        const tipR = parentMech.solid.tipRadius;
-        if (!tipR || tipR <= 0) {
-          throw new CompileError(
-            `"${parentId}" needs a tip radius before something can be mounted on it — set it in the inspector.`,
-            parentId,
-          );
-        }
-        parentMech.inertiaSolid += totalChildMass * tipR * tipR;
-        const addedPeak = totalChildMass * G_ACCEL * tipR;
-        parentMech.gravityTorque = (theta) => oldGravityTorque(theta) + addedPeak * Math.cos(theta);
+        const tipR = tipRadiusOf(owner);
+        owner.ownInertia += mass * tipR * tipR;
+        const peak = mass * G_ACCEL * tipR;
+        owner.gravityTorque = (theta) => own(theta) + peak * Math.cos(theta);
       }
+    }
 
-      parentMech.jEffOutput = parentMech.inertiaSolid
-        + parentMech.motorBlock.count * parentMech.motor.spec.rotorInertia * parentMech.ratio * parentMech.ratio;
-      deriveLqrGains(parentMech);
+    /* Nominal pose: every rotating body level with its parent, every slide at
+       its upper stop if it has one. That is the longest reach, so it is the
+       largest inertia and the largest gravity load the chain can present. */
+    const nominalTheta = (m: Mechanism) =>
+      (m.linearDisplay ? (m.thetaMax ?? m.theta0) : 0);
+    const inChain = new Set<Mechanism>([
+      ...childrenOfParent.keys(), ...passiveOfParent.keys(),
+    ].map((id) => mechBySolidId.get(id)!));
+    for (const list of childrenOfParent.values()) for (const c of list) inChain.add(c);
+
+    for (const mech of inChain) {
+      const nominal = chainLoad(mech, nominalTheta);
+      mech.inertiaSolid = nominal.inertia;
+      mech.nominalGravityTorque = nominal.gravity;
+      mech.jEffOutput = mech.inertiaSolid
+        + mech.motorBlock.count * mech.motor.spec.rotorInertia * mech.ratio * mech.ratio;
+      deriveLqrGains(mech);
     }
   }
 

@@ -1,8 +1,31 @@
-import { Block } from './sim/blocks';
+import { Block, stageCount } from './sim/blocks';
 import { MOTORS } from './sim/motors';
 import { inertia } from './sim/compile';
 import { UNITS_BY_DIMENSION, DEFAULT_UNIT, conversionFactor } from './sim/units';
 import { KIND_ACCENT } from './canvas/nodes';
+
+/** A number that may be left blank, meaning "not set". */
+function OptNum({
+  label, value, onChange, step = 1, hint, placeholder,
+}: {
+  label: string; value: number | undefined; onChange: (v: number | undefined) => void;
+  step?: number; hint?: string; placeholder?: string;
+}) {
+  return (
+    <div className="field">
+      <label>{label}</label>
+      <input
+        type="number" value={value ?? ''} step={step} placeholder={placeholder}
+        onChange={(e) => {
+          if (e.target.value === '') { onChange(undefined); return; }
+          const v = parseFloat(e.target.value);
+          if (!Number.isNaN(v)) onChange(v);
+        }}
+      />
+      {hint && <div className="hint">{hint}</div>}
+    </div>
+  );
+}
 
 function Num({
   label, value, onChange, step = 1, min, hint,
@@ -71,7 +94,7 @@ export function Inspector({
           {/* Read-only: the node card on the canvas shows this same total, so
               it needs to be visible here too rather than making someone add
               the two fields above by hand to check they match. */}
-          <div className="hint" style={{ marginTop: -6, marginBottom: 11 }}>
+          <div className="hint" style={{ marginTop: -4, marginBottom: 12 }}>
             Total circuit resistance: {((block.rBatt + block.rBranch) * 1000).toFixed(1)} mΩ
             (what the canvas card and the simulator both use for sag).
           </div>
@@ -136,7 +159,7 @@ export function Inspector({
               <div className="field">
                 <label>
                   <input type="checkbox" checked={!!block.linearOutput}
-                    style={{ width: 'auto', marginRight: 6 }}
+                    style={{ width: 'auto', marginRight: 8 }}
                     onChange={(e) => set('linearOutput', e.target.checked)} />
                   Add a drum — convert output to travel
                 </label>
@@ -177,8 +200,39 @@ export function Inspector({
                   : 'Nothing for the motor to hold against.'}
             </div>
           </div>
-          <Num label="Mass (kg)" value={block.mass} step={0.1} min={0.01}
+          <Num label={block.gravityMode === 'constant' && stageCount(block) > 1 ? 'Carriage mass (kg)' : 'Mass (kg)'}
+            value={block.mass} step={0.1} min={0.01}
             onChange={(v) => set('mass', v)} />
+          {block.gravityMode === 'constant' && (
+            <>
+              <Num label="Moving stages" value={stageCount(block)} step={1} min={1}
+                onChange={(v) => set('stages', Math.max(1, Math.min(8, Math.round(v))))}
+                hint="Counts the carriage. 1 is a single-stage elevator" />
+              {stageCount(block) > 1 && (
+                <>
+                  <div className="field">
+                    <label>Rigging</label>
+                    <select value={block.rigging ?? 'cascade'}
+                      onChange={(e) => set('rigging', e.target.value)}>
+                      <option value="cascade">Cascade</option>
+                      <option value="continuous">Continuous</option>
+                    </select>
+                    <div className="hint">
+                      {(block.rigging ?? 'cascade') === 'cascade'
+                        ? `Every stage extends at once. The carriage travels ${stageCount(block)}× the cable and the motor carries ${stageCount(block)}× its weight`
+                        : 'One cable run. The carriage travels the cable 1:1 and the stages lift in turn, carriage first'}
+                    </div>
+                  </div>
+                  <Num label="Mass of each lower stage (kg)" value={block.stageMass ?? 0} step={0.1} min={0}
+                    onChange={(v) => set('stageMass', v)} />
+                  <OptNum label="Travel per stage (m)" value={block.stageTravel} step={0.05}
+                    placeholder="Not set"
+                    onChange={(v) => set('stageTravel', v)}
+                    hint={`Sets the hard stops at 0 and ${stageCount(block)}× this${(block.rigging ?? 'cascade') === 'continuous' ? ', and when each stage is picked up' : ''}`} />
+                </>
+              )}
+            </>
+          )}
           {block.gravityMode !== 'constant' && (
             <Num label="Inertia (kg·m²)" value={block.inertia ?? 0.01} step={0.001} min={0}
               onChange={(v) => set('inertia', v)}
@@ -195,6 +249,21 @@ export function Inspector({
           )}
           <Num label="Friction (N·m)" value={block.friction} step={0.1} min={0}
             onChange={(v) => set('friction', v)} hint="Coulomb friction at the output shaft" />
+          {block.gravityMode !== 'none' && (
+            <>
+              <div className="field row2" style={{ marginBottom: 0 }}>
+                <OptNum label="Lower stop" value={block.minPosition} placeholder="None"
+                  step={block.gravityMode === 'constant' ? 0.05 : 5}
+                  onChange={(v) => set('minPosition', v)} />
+                <OptNum label="Upper stop" value={block.maxPosition} placeholder="None"
+                  step={block.gravityMode === 'constant' ? 0.05 : 5}
+                  onChange={(v) => set('maxPosition', v)} />
+              </div>
+              <div className="hint" style={{ marginTop: -8, marginBottom: 12 }}>
+                Hard stops, in the position unit. The mechanism cannot pass them
+              </div>
+            </>
+          )}
 
           {(() => {
             const linear = block.gravityMode === 'constant';
@@ -232,7 +301,7 @@ export function Inspector({
               </div>
             );
           })()}
-          <div className="hint" style={{ marginBottom: 11 }}>
+          <div className="hint" style={{ marginBottom: 12 }}>
             Units are display-only — the solver always works in SI, so changing
             one relabels the channels and rescales the numbers without touching
             the physics. A controller tracking this mechanism reads its setpoint
@@ -296,7 +365,7 @@ export function Inspector({
                 onChange={(e) => set('kF', parseFloat(e.target.value) || 0)} />
             </div>
           </div>
-          <div className="hint" style={{ marginBottom: 11 }}>
+          <div className="hint" style={{ marginBottom: 12 }}>
             Gains are in duty per unit of error. kF is constant feedforward —
             on an arm it is what holds position against gravity so the integral
             term does not have to.
@@ -338,7 +407,7 @@ export function Inspector({
                 onChange={(e) => set('deadband', Math.max(0, parseFloat(e.target.value) || 0))} />
             </div>
           </div>
-          <div className="hint" style={{ marginBottom: 11 }}>
+          <div className="hint" style={{ marginBottom: 12 }}>
             Full output in whichever direction closes the error, nothing inside
             the deadband. No in-between — this is what makes it chatter compared
             to PID, and why the deadband exists at all.
@@ -380,7 +449,7 @@ export function Inspector({
           <div className="field">
             <label>
               <input type="checkbox" checked={block.gravityFeedforward}
-                style={{ width: 'auto', marginRight: 6 }}
+                style={{ width: 'auto', marginRight: 8 }}
                 onChange={(e) => set('gravityFeedforward', e.target.checked)} />
               Cancel gravity automatically
             </label>
@@ -389,7 +458,7 @@ export function Inspector({
               hand-tuned constant, unlike PID's kF.
             </div>
           </div>
-          <div className="hint" style={{ marginBottom: 11 }}>
+          <div className="hint" style={{ marginBottom: 12 }}>
             The plant model (motor, ratio, effective inertia) is read directly
             from the attached chain. Gains are the closed-form solution of the
             continuous Riccati equation — shown on the block once it compiles.
@@ -402,7 +471,7 @@ export function Inspector({
           <Num label="Commanded voltage (V)" value={block.volts} step={0.5}
             onChange={(v) => set('volts', v)}
             hint="Signed — negative drives the other way. A state block can set this the same as any other controller target." />
-          <div className="hint" style={{ marginBottom: 11 }}>
+          <div className="hint" style={{ marginBottom: 12 }}>
             Open loop: nothing is measured, so there is no error, no gains, and
             no setpoint to settle on. Each step the commanded volts are divided
             by the live bus voltage to get a duty, so the mechanism holds the
@@ -445,7 +514,7 @@ export function Inspector({
               reads true above.
             </div>
           </div>
-          <div className="hint" style={{ marginBottom: 11 }}>
+          <div className="hint" style={{ marginBottom: 12 }}>
             Wire a solid&rsquo;s pentagon port into the top of this block. Only
             arms and elevators can carry one &mdash; a spinning solid has no
             travel limit for a switch to sit at, so the compiler rejects it
@@ -474,7 +543,7 @@ export function Inspector({
               <option value="below">At or below the threshold</option>
             </select>
           </div>
-          <div className="hint" style={{ marginBottom: 11 }}>
+          <div className="hint" style={{ marginBottom: 12 }}>
             This is a condition, not a second encoder on the robot. It reads
             the state the mechanism already reports, so exported code compares
             against existing inputs rather than configuring new hardware.
@@ -497,7 +566,7 @@ export function Inspector({
       )}
 
       {block.kind === 'waitUntil' && (
-        <div className="hint" style={{ marginBottom: 11 }}>
+        <div className="hint" style={{ marginBottom: 12 }}>
           Latches. Once its input has been true, it stays true for the rest of
           the run even if the input goes false again &mdash; &ldquo;the elevator
           reached the top at some point&rdquo; rather than &ldquo;the elevator
@@ -508,7 +577,7 @@ export function Inspector({
       )}
 
       {block.kind === 'while' && (
-        <div className="hint" style={{ marginBottom: 11 }}>
+        <div className="hint" style={{ marginBottom: 12 }}>
           Holds its state only while the condition is true. A plain condition
           wired straight to a state fires once and the state sticks; a while
           block releases when the condition goes false, letting the resting
@@ -547,7 +616,7 @@ export function Inspector({
                 : 'Connect a solid\u2019s tip to this joint\u2019s parent input, and this joint\u2019s child output to an elevator solid\u2019s mount input.'}
             </div>
           </div>
-          <div className="hint" style={{ marginBottom: 11 }}>
+          <div className="hint" style={{ marginBottom: 12 }}>
             The child keeps its own motor, gearbox, and solid — a joint only
             declares what it is attached to and what kind of attachment that
             is. This version validates the wiring; it does not yet couple the
@@ -569,7 +638,7 @@ export function Inspector({
             </div>
 
             {ctrls.length === 0 ? (
-              <div className="hint" style={{ marginBottom: 11 }}>
+              <div className="hint" style={{ marginBottom: 12 }}>
                 No controllers found yet. Wire this block&rsquo;s input to a
                 mechanism box&rsquo;s hex port — the small hexagon on the
                 box&rsquo;s name tab — then run once so the graph compiles.
@@ -577,7 +646,7 @@ export function Inspector({
                 shows up here.
               </div>
             ) : (
-              <div className="hint" style={{ marginBottom: 11 }}>
+              <div className="hint" style={{ marginBottom: 12 }}>
                 Commands {ctrls.length} controller{ctrls.length === 1 ? '' : 's'}:{' '}
                 {ctrls.map((c) => c.label).join(', ')}.
               </div>
@@ -593,7 +662,7 @@ export function Inspector({
                     onClick={() => setStates(block.states.filter((_, k) => k !== si))}>×</button>
                 </div>
                 {ctrls.map((c) => (
-                  <div className="field" key={c.id} style={{ marginBottom: 6 }}>
+                  <div className="field" key={c.id} style={{ marginBottom: 8 }}>
                     <label>{c.label}{c.unit ? ` (${c.unit})` : ''}</label>
                     <input type="number" step={5}
                       value={st.targets[c.id] ?? 0}
@@ -620,7 +689,7 @@ export function Inspector({
         );
       })()}
 
-      <button className="btn" style={{ width: '100%', marginTop: 6 }} onClick={onDelete}>
+      <button className="btn" style={{ width: '100%', marginTop: 8 }} onClick={onDelete}>
         Remove block
       </button>
     </div>
